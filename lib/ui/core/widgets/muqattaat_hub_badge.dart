@@ -127,6 +127,11 @@ class _MuqattaatHubBadgeState extends State<MuqattaatHubBadge> {
         ? (p.isDark ? const Color(0xFFE3F5F0) : const Color(0xFF133B34))
         : (p.isDark ? const Color(0xFFF6E6BC) : const Color(0xFF473314));
 
+    final words = letters.split(RegExp(r'[\s\u00A0]+')).where((w) => w.isNotEmpty).toList();
+    final isMultiWordAyah = words.length > 2;
+    final openingWord = isMultiWordAyah ? words.first : letters;
+    final restText = isMultiWordAyah ? words.sublist(1).join(' ') : '';
+
     return MouseRegion(
       cursor: (widget.onTap != null || widget.onInspect != null)
           ? SystemMouseCursors.click
@@ -141,7 +146,167 @@ class _MuqattaatHubBadgeState extends State<MuqattaatHubBadge> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Row(
+            if (isMultiWordAyah)
+              // Full-width illuminated manuscript opening card for Qalun/Warsh
+              // (all 29 Surahs) and the 10 multi-word Hafs Muqatta'ah ayahs.
+              // Zero cramped oval pill; exact canonical KFGQPC text preserved!
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  alignment: Alignment.center,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                        width: double.infinity,
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topRight,
+                            end: Alignment.bottomLeft,
+                            colors: [topGrad, botGrad],
+                          ),
+                          borderRadius: BorderRadius.circular(22),
+                          border: Border.all(
+                            color: borderAccent,
+                            width: isPlaying ? 2.2 : (isLit ? 1.85 : 1.45),
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: borderAccent.withValues(
+                                alpha: isPlaying
+                                    ? 0.40
+                                    : (_hovered ? 0.30 : (p.isDark ? 0.18 : 0.16)),
+                              ),
+                              blurRadius: isPlaying ? 16 : (_hovered ? 14 : 10),
+                              spreadRadius: isPlaying ? 1.5 : 0.3,
+                              offset: Offset(0, _hovered && !_pressed ? 3 : 2),
+                            ),
+                          ],
+                        ),
+                        child: Material(
+                          color: Colors.transparent,
+                          borderRadius: BorderRadius.circular(22),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(22),
+                            splashColor: borderAccent.withValues(alpha: 0.18),
+                            highlightColor: borderAccent.withValues(alpha: 0.10),
+                            onHighlightChanged: (v) {
+                              if (_pressed != v) setState(() => _pressed = v);
+                            },
+                            onTap: widget.onTap ?? widget.onInspect,
+                            onLongPress: widget.onInspect,
+                            child: Container(
+                              margin: const EdgeInsets.all(3.2),
+                              padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(19),
+                                border: Border.all(color: innerBorder, width: 0.9),
+                              ),
+                              child: Directionality(
+                                textDirection: TextDirection.rtl,
+                                child: Text.rich(
+                                  TextSpan(
+                                    children: [
+                                      TextSpan(
+                                        text: openingWord,
+                                        style: TextStyle(
+                                          fontFamily: widget.fontFamily,
+                                          fontSize: 25,
+                                          height: 1.7,
+                                          fontWeight: FontWeight.w500,
+                                          color: isPlaying ? p.playingGlow : gold,
+                                        ),
+                                      ),
+                                      TextSpan(
+                                        text: ' $restText',
+                                        style: TextStyle(
+                                          fontFamily: widget.fontFamily,
+                                          fontSize: 22,
+                                          height: 1.85,
+                                          fontWeight: FontWeight.w500,
+                                          color: letterColor,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      top: 1,
+                      right: 18,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1.5),
+                        decoration: BoxDecoration(
+                          color: p.bgSurface,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: borderAccent.withValues(alpha: isLit ? 0.85 : 0.55),
+                            width: 0.9,
+                          ),
+                        ),
+                        child: Text(
+                          'الحروف المقطّعة',
+                          style: TextStyle(
+                            fontSize: 9.0,
+                            fontWeight: FontWeight.w800,
+                            color: isPlaying ? p.playingGlow : gold,
+                          ),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      top: 0,
+                      left: 14,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Tooltip(
+                            message: 'اضغط لعرض التفسير',
+                            child: GestureDetector(
+                              onTap: widget.onInspect ?? widget.onTap,
+                              child: AyahRosette(
+                                label: rosetteLabel,
+                                strokeColor: borderAccent,
+                                fillColor: p.bgSurface,
+                                textColor: borderAccent,
+                                size: 25,
+                              ),
+                            ),
+                          ),
+                          if (widget.isBookmarked) ...[
+                            const SizedBox(width: 3),
+                            Container(
+                              width: 19,
+                              height: 19,
+                              decoration: BoxDecoration(
+                                color: p.brandPrimary,
+                                shape: BoxShape.circle,
+                                border: Border.all(color: p.bgSurface, width: 1.4),
+                              ),
+                              child: Icon(
+                                Icons.bookmark_rounded,
+                                size: 11,
+                                color: p.brandPrimaryText,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              Row(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [

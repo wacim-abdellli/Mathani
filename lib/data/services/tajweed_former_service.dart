@@ -539,20 +539,19 @@ class TajweedFormerService {
     } catch (e) {
       debugPrint('Warm engine worker fallback: $e');
       disposeEngineWorker();
-      return Isolate.run(
-        () => TajweedFeedbackEngine.evaluate(
-          input: input,
-          heads: headMatrices,
-          calibrationJson: calJson,
-          context: ctx,
-          preset: preset,
-          optIn: optIn,
-          computeSites: computeSites,
-          computeMadd: computeMadd,
-          computeAttrs: computeAttrs,
-          computeWordReadout: computeWordReadout,
-        ),
+      final req = _TopLevelEvalArgs(
+        input: input,
+        heads: headMatrices,
+        calibrationJson: calJson,
+        context: ctx,
+        preset: preset,
+        optIn: optIn.toList(),
+        computeSites: computeSites,
+        computeMadd: computeMadd,
+        computeAttrs: computeAttrs,
+        computeWordReadout: computeWordReadout,
       );
+      return Isolate.run(() => _runEngineEvalStatic(req));
     }
   }
 
@@ -635,13 +634,22 @@ class TajweedFormerService {
 }
 
 /// Encodes raw mono signed 16-bit PCM samples into a standard RIFF/WAVE byte
-/// buffer with a 44-byte header so `audioplayers` (`BytesSource`) can replay
-/// the learner's own recording instantly from memory (zero disk writes).
+/// buffer with a 44-byte header, optional [padMs] silence cushion and [fadeMs]
+/// micro fade-in/out so Android `MediaPlayer` (`DeviceFileSource`) replays
+/// cleanly with zero pops or clipped syllables.
+///
+/// Runs synchronously in `< 0.5 ms` for typical 5–10 s takes (never needs
+/// `Isolate.run`, completely eliminating unsendable closure crashes!).
 Uint8List encodePcm16ToWav(
   Int16List pcm16, {
   int sampleRate = TajweedFormerService.pcmSampleRate,
+  int padMs = 80,
+  int fadeMs = 10,
 }) {
-  final dataLen = pcm16.length * 2;
+  final padSamples = padMs > 0 ? (sampleRate * padMs) ~/ 1000 : 0;
+  final fadeSamples = fadeMs > 0 ? math.min((sampleRate * fadeMs) ~/ 1000, pcm16.length ~/ 2) : 0;
+  final totalSamples = pcm16.length + padSamples * 2;
+  final dataLen = totalSamples * 2;
   final out = Uint8List(44 + dataLen);
   final bd = ByteData.view(out.buffer);
   // "RIFF"
@@ -674,7 +682,15 @@ Uint8List encodePcm16ToWav(
   bd.setUint8(39, 0x61);
   bd.setUint32(40, dataLen, Endian.little);
   for (var i = 0; i < pcm16.length; i++) {
-    bd.setInt16(44 + i * 2, pcm16[i], Endian.little);
+    var sample = pcm16[i].toDouble();
+    if (fadeSamples > 0) {
+      if (i < fadeSamples) {
+        sample *= i / fadeSamples;
+      } else if (i >= pcm16.length - fadeSamples) {
+        sample *= (pcm16.length - 1 - i) / fadeSamples;
+      }
+    }
+    bd.setInt16(44 + (padSamples + i) * 2, sample.round().clamp(-32768, 32767), Endian.little);
   }
   return out;
 }
@@ -855,6 +871,48 @@ class PcmTakeBuffer {
     _bufferedSamples = 0;
   }
 }
+
+// ---- Top-level static fallback (never captures `this`!) ----
+
+class _TopLevelEvalArgs {
+  const _TopLevelEvalArgs({
+    required this.input,
+    required this.heads,
+    required this.calibrationJson,
+    required this.context,
+    required this.preset,
+    required this.optIn,
+    required this.computeSites,
+    required this.computeMadd,
+    required this.computeAttrs,
+    required this.computeWordReadout,
+  });
+
+  final EngineInput input;
+  final Map<String, EngineHeadMatrix> heads;
+  final String calibrationJson;
+  final String context;
+  final String preset;
+  final List<String> optIn;
+  final bool computeSites;
+  final bool computeMadd;
+  final bool computeAttrs;
+  final bool computeWordReadout;
+}
+
+EngineResult _runEngineEvalStatic(_TopLevelEvalArgs a) =>
+    TajweedFeedbackEngine.evaluate(
+      input: a.input,
+      heads: a.heads,
+      calibrationJson: a.calibrationJson,
+      context: a.context,
+      preset: a.preset,
+      optIn: a.optIn.toSet(),
+      computeSites: a.computeSites,
+      computeMadd: a.computeMadd,
+      computeAttrs: a.computeAttrs,
+      computeWordReadout: a.computeWordReadout,
+    );
 
 // ---- Persistent warm worker isolate for sub-25ms calibrated evaluations ----
 

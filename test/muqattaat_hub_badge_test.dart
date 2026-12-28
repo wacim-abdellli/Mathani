@@ -86,4 +86,54 @@ void main() {
     expect(find.text('يتلو'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('MuqattaatHubBadge renders full-width opening card for multi-word Qalun/Warsh Ayah 1', (tester) async {
+    var playCount = 0;
+    var inspectCount = 0;
+    final verseMap = {
+      1: const CanonicalVerse(
+        verseUid: 'qalun:2:1',
+        editionId: 'kfgqpc-qalun-madani2-v1',
+        surahNumber: 2,
+        verseNumber: 1,
+        textUthmani: 'أَلَٓمّٓ ذَٰلِكَ الْكِتَٰبُ لَا رَيْبَۛ فِيهِۛ هُدًى لِّلْمُتَّقِينَ\u00A0١',
+        searchNormalized: 'الم ذلك الكتاب لا ريب فيه هدى للمتقين',
+        sha256VerseHash: 'test',
+      ),
+    };
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 390,
+            child: Directionality(
+              textDirection: TextDirection.rtl,
+              child: MuqattaatHubBadge(
+                surahNumber: 2,
+                verseMap: verseMap,
+                fontFamily: 'KFGQPCQaloon',
+                palette: AtlasPalette.light,
+                isWarsh: true,
+                onTap: () => playCount++,
+                onInspect: () => inspectCount++,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('الحروف المقطّعة'), findsOneWidget);
+    expect(find.text('استمع'), findsOneWidget);
+    expect(find.text('تفسير'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('استمع'));
+    await tester.pumpAndSettle();
+    expect(playCount, 1);
+    await tester.tap(find.text('تفسير'));
+    await tester.pumpAndSettle();
+    expect(inspectCount, 1);
+  });
 }

@@ -1,12 +1,13 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:isolate';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleState;
+import 'package:path_provider/path_provider.dart';
 import 'package:quranlab_tajweedformer/quranlab_tajweedformer.dart';
 
 import '../../../data/services/tajweed_former_service.dart';
@@ -63,8 +64,13 @@ class ReciteController extends ChangeNotifier {
   final AudioPlayer _replayPlayer = AudioPlayer();
   final List<Int16List> _handoffQueue = [];
 
-  /// In-memory ring of recent WAV clips keyed by verse number (max 15 ayahs).
+  /// In-memory ring of recent WAV clips keyed by verse number (max 15 ayahs)
+  /// plus private temp files for reliable Android `DeviceFileSource` playback
+  /// (entire temp directory is wiped cleanly on dispose).
   final LinkedHashMap<int, Uint8List> _wavCache = LinkedHashMap<int, Uint8List>();
+  final Map<int, String> _wavPathByVerse = {};
+  final Map<int, int> _wavDurationSecByVerse = {};
+  Directory? _tempTakesDir;
   static const int _maxCachedWavs = 15;
 
   StreamSubscription<TajweedChunk>? _chunkSub;
@@ -104,11 +110,12 @@ class ReciteController extends ChangeNotifier {
   bool _optInQalqalah = false;
   bool _autoRetryOnNote = true;
   bool _autoRetryActive = false;
-  bool _showLiveMirror = true;
+  bool _showLiveMirror = false;
   bool _showTajweedGuide = false;
   bool _showRawPhonetics = false;
   bool _showDiagnostics = false;
   String? _diagJson;
+  String? _inlineNoticeAr;
   final Map<int, List<TajweedRuleGuideItem>> _tajweedGuideCache = {};
 
   // Live session state
@@ -207,6 +214,15 @@ class ReciteController extends ChangeNotifier {
   bool get showRawPhonetics => _showRawPhonetics;
   bool get showDiagnostics => _showDiagnostics;
   String? get diagJson => _diagJson;
+  String? get inlineNoticeAr => _inlineNoticeAr;
+
+  void dismissInlineNotice() {
+    if (_inlineNoticeAr == null) return;
+    _inlineNoticeAr = null;
+    _safeNotify();
+  }
+
+  int? wavDurationSeconds(int verseNumber) => _wavDurationSecByVerse[verseNumber];
 
   List<TajweedRuleGuideItem> tajweedGuideFor(int verseNumber) =>
       _tajweedGuideCache[verseNumber] ?? const [];
@@ -348,6 +364,7 @@ class ReciteController extends ChangeNotifier {
   }
 
   void _showNotice(String msg) {
+    _inlineNoticeAr = msg;
     _snackNotice = msg;
     _safeNotify();
   }
@@ -693,6 +710,17 @@ class ReciteController extends ChangeNotifier {
 
   // ---- Tiered 3-Step Hint ----
 
+  /// Tarteel-style direct tap-to-peek on any hidden word chip without stopping
+  /// the active microphone.
+  void revealWord(int verseNumber, int displayWordIdx) {
+    cancelAutoRetry();
+    HapticFeedback.selectionClick();
+    final set = _peekedFlagWordsByVerse.putIfAbsent(verseNumber, () => <int>{});
+    if (set.add(displayWordIdx)) {
+      _safeNotify();
+    }
+  }
+
   void triggerTieredHint() {
     final v = activeVerse;
     if (v == null) return;
@@ -727,6 +755,9 @@ class ReciteController extends ChangeNotifier {
       _showNotice('لا يوجد تسجيل متاح لهذه الآية بعد.');
       return;
     }
+    if (_isListening) {
+      await stopAllListening();
+    }
     if (vm.playingVerse != null) {
       await vm.stopAudio();
     }
@@ -744,11 +775,45 @@ class ReciteController extends ChangeNotifier {
         _replayingVerse = null;
         _safeNotify();
       });
-      await _replayPlayer.play(BytesSource(wav, mimeType: 'audio/wav'));
-    } catch (_) {
+      final path = await _ensureWavTempFile(verseNumber, wav);
+      if (path != null) {
+        await _replayPlayer.play(DeviceFileSource(path));
+      } else {
+        await _replayPlayer.play(BytesSource(wav, mimeType: 'audio/wav'));
+      }
+    } catch (e) {
+      debugPrint('[TASMEE] own-voice replay error: $e');
       _replayingOwnVoice = false;
       _replayingVerse = null;
       _showNotice('تعذّر تشغيل تسجيلك على هذا الجهاز.');
+    }
+  }
+
+  Future<String?> _ensureWavTempFile(int verseNumber, Uint8List wav) async {
+    final existing = _wavPathByVerse[verseNumber];
+    if (existing != null && File(existing).existsSync()) return existing;
+    try {
+      _tempTakesDir ??= Directory('${(await getTemporaryDirectory()).path}/mathani_recite_takes');
+      if (!await _tempTakesDir!.exists()) {
+        await _tempTakesDir!.create(recursive: true);
+      }
+      final file = File('${_tempTakesDir!.path}/v_$verseNumber.wav');
+      await file.writeAsBytes(wav, flush: true);
+      _wavPathByVerse[verseNumber] = file.path;
+      return file.path;
+    } catch (e) {
+      debugPrint('[TASMEE] temp wav write skipped: $e');
+      return null;
+    }
+  }
+
+  void _cleanupTempWavFiles() {
+    _wavPathByVerse.clear();
+    _wavDurationSecByVerse.clear();
+    final dir = _tempTakesDir;
+    _tempTakesDir = null;
+    if (dir != null) {
+      unawaited(dir.delete(recursive: true).catchError((Object _) => dir));
     }
   }
 
@@ -1461,7 +1526,7 @@ class ReciteController extends ChangeNotifier {
       if (!_isUsingSampleClip && isManualStop && !wasWasl && isEarlyPartial) {
         await activeSession?.cancel().catchError((Object _) {});
         if (replayPcm != null && replayPcm.length >= TajweedFormerService.pcmSampleRate ~/ 4) {
-          final wav = await Isolate.run(() => encodePcm16ToWav(replayPcm!));
+          final wav = encodePcm16ToWav(replayPcm);
           _cacheWav(verse.verseNumber, wav);
         }
         final dispLen = totalDispWords;
@@ -1484,6 +1549,8 @@ class ReciteController extends ChangeNotifier {
       // NEVER call `_openFreshPushSession()` before `activeSession.finish()` or
       // `evaluateSlicedPcm()` completes, because opening a new session cancels
       // the active native session!
+      final totalSw = Stopwatch()..start();
+      final finishSw = Stopwatch()..start();
       TajweedHeads? heads;
       TajweedSession? reportSession = activeSession;
       if (evalSlicePcm != null &&
@@ -1495,6 +1562,7 @@ class ReciteController extends ChangeNotifier {
       } else if (activeSession != null) {
         heads = await _tf.finishSession(activeSession);
       }
+      finishSw.stop();
 
       if (_disposed || heads == null) {
         _finishStopped();
@@ -1568,22 +1636,34 @@ class ReciteController extends ChangeNotifier {
         return;
       }
 
-      // Encode own-voice WAV off the UI thread (released on dispose, never on disk).
+      // Encode own-voice WAV synchronously (< 0.5 ms; zero Isolate.run closure crashes!).
+      final wavSw = Stopwatch()..start();
       Uint8List? wavBytes;
       if (replayPcm != null && replayPcm.length >= TajweedFormerService.pcmSampleRate ~/ 4) {
-        final wav = await Isolate.run(() => encodePcm16ToWav(replayPcm!));
+        final wav = encodePcm16ToWav(replayPcm);
         wavBytes = wav;
         _cacheWav(verse.verseNumber, wav);
       }
+      wavSw.stop();
 
       // ---- DEFAULT FLOW: Pause-on-Note / manual stop / last ayah / free mode ----
       // Evaluates *before* advancing so errors immediately hold & block the ayah!
+      final evalSw = Stopwatch()..start();
       final takeResult = await _buildCalibratedResult(
         heads: heads,
         verse: verse,
         heardArabic: heardArabic,
         waslBoundary: wasWasl,
         wavBytes: wavBytes,
+      );
+      evalSw.stop();
+      totalSw.stop();
+      debugPrint(
+        '[TASMEE] v=${_currentSpec.surahNumber}:${verse.verseNumber} '
+        'ctx=${_tf.activeContext} finish=${finishSw.elapsedMilliseconds}ms '
+        'wav=${wavSw.elapsedMilliseconds}ms eval=${evalSw.elapsedMilliseconds}ms '
+        'total=${totalSw.elapsedMilliseconds}ms state=${takeResult.state.name} '
+        'flags=${takeResult.flags.length}',
       );
 
       if (reportSession != null) {
@@ -1689,7 +1769,7 @@ class ReciteController extends ChangeNotifier {
     Uint8List? wavBytes;
     try {
       if (replayPcm != null && replayPcm.length >= TajweedFormerService.pcmSampleRate ~/ 4) {
-        final wav = await Isolate.run(() => encodePcm16ToWav(replayPcm));
+        final wav = encodePcm16ToWav(replayPcm);
         wavBytes = wav;
         if (!_disposed) _cacheWav(verse.verseNumber, wav);
       }
@@ -1821,8 +1901,15 @@ class ReciteController extends ChangeNotifier {
   void _cacheWav(int verseNumber, Uint8List wav) {
     _wavCache.remove(verseNumber);
     _wavCache[verseNumber] = wav;
+    _wavPathByVerse.remove(verseNumber);
+    final pcmBytes = wav.length > 44 ? wav.length - 44 : 0;
+    final durSec = (pcmBytes / (TajweedFormerService.pcmSampleRate * 2)).round().clamp(1, 120);
+    _wavDurationSecByVerse[verseNumber] = durSec;
     while (_wavCache.length > _maxCachedWavs) {
-      _wavCache.remove(_wavCache.keys.first);
+      final oldest = _wavCache.keys.first;
+      _wavCache.remove(oldest);
+      _wavPathByVerse.remove(oldest);
+      _wavDurationSecByVerse.remove(oldest);
     }
   }
 
@@ -1971,6 +2058,7 @@ class ReciteController extends ChangeNotifier {
     unawaited(_mic.dispose());
     unawaited(_tf.cancelActiveSession());
     _wavCache.clear();
+    _cleanupTempWavFiles();
     super.dispose();
   }
 }

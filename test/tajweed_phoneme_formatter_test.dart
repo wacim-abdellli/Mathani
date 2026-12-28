@@ -54,9 +54,9 @@ void main() {
       final formatted = TajweedPhonemeFormatter.formatUnitIds([
         3, 32, 13, 25, 32, 1, 24, 24, 34, 27, 32,
       ]);
-      // Zero ASCII letters, zero <foreign>, clean shadda for doubled consonants
+      // Zero ASCII letters, zero <foreign>, clean shadda for doubled consonants, proper sukun
       expect(RegExp(r'[A-Za-z<>]').hasMatch(formatted), isFalse);
-      expect(formatted, 'بِسمِ لّ\u064Eاهِ');
+      expect(formatted, 'بِسْمِ لّ\u064Eاهِ');
     });
 
     test('renders ikhfa nasal token 30 as Arabic nun with sukun and drops <foreign>', () {
@@ -82,7 +82,7 @@ void main() {
       ];
       // Split right between 'ل' (idx 6) and 'ل' (idx 7) or before 'aa' (idx 8)
       final res = TajweedPhonemeFormatter.formatTokens(tokens, settledCount: 8);
-      expect(res.settled, 'بِسمِ');
+      expect(res.settled, 'بِسْمِ');
       expect(res.tail, 'لّ\u064Eاهِ');
       expect(RegExp(r'^[\u064B-\u065F]').hasMatch(res.tail), isFalse);
       expect(RegExp(r'[A-Za-z]').hasMatch(res.full), isFalse);
@@ -105,6 +105,12 @@ void main() {
       final out = TajweedPhonemeFormatter.formatUnitIds([2, 31, 24, 32, 21]);
       expect(out, 'أَلِف');
       expect(RegExp(r'[A-Za-z<>]').hasMatch(out), isFalse);
+    });
+
+    test('renders medial hamza seat and sukun naturally (يُؤْمِنُون)', () {
+      final yuminun = TajweedPhonemeFormatter.formatUnitIds([29, 33, 2, 25, 32, 26, 36, 26]);
+      expect(yuminun, 'يُؤْمِنُون');
+      expect(RegExp(r'[A-Za-z<>]').hasMatch(yuminun), isFalse);
     });
 
     test('mapPhoneticWordToDisplay handles exact and mismatched counts safely', () {

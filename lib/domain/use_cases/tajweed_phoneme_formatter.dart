@@ -82,6 +82,22 @@ class TajweedPhonemeFormatter {
         _ => '',
       };
 
+  /// Chooses the natural Arabic medial/final hamza seat (`أ / إ / ؤ / ئ / ء`)
+  /// strictly from surrounding spoken vowels for readable mistake pills
+  /// (e.g. `يُؤْمِنُون` instead of `يُءمِنُون`, `أُولَئِك` instead of `أُلَاإِك`).
+  static String _hamzaSeat(int? prevVowel, int? nextVowel) {
+    if (prevVowel == shortIId || prevVowel == longIiId || nextVowel == shortIId || nextVowel == longIiId) {
+      return 'ئ';
+    }
+    if (prevVowel == shortUId || prevVowel == longUuId || nextVowel == shortUId || nextVowel == longUuId) {
+      return 'ؤ';
+    }
+    if (prevVowel == shortAId || nextVowel == shortAId) {
+      return 'أ';
+    }
+    return 'ء';
+  }
+
   /// Formats raw vocabulary unit IDs into pure RTL Arabic with harakat.
   ///
   /// When [wordBreakIndices] is provided, a space is inserted immediately
@@ -95,6 +111,7 @@ class TajweedPhonemeFormatter {
     var hasPrevConsonant = false;
     var needSpace = false;
     var atWordStart = true;
+    int? prevVowel;
 
     var i = 0;
     while (i < ids.length) {
@@ -102,6 +119,7 @@ class TajweedPhonemeFormatter {
         needSpace = true;
         hasPrevConsonant = false;
         atWordStart = true;
+        prevVowel = null;
       }
       final id = ids[i];
       if (id == blankId) {
@@ -112,6 +130,7 @@ class TajweedPhonemeFormatter {
         if (buf.isNotEmpty) needSpace = true;
         hasPrevConsonant = false;
         atWordStart = true;
+        prevVowel = null;
         i++;
         continue;
       }
@@ -120,48 +139,59 @@ class TajweedPhonemeFormatter {
         needSpace = false;
       }
       if (isConsonant(id)) {
-        // Render word-initial hamza + vowel as natural Arabic أَ / إِ / أُ / آ.
-        if (atWordStart && id == hamzaId) {
-          var next = i + 1;
-          while (next < ids.length &&
-              ids[next] == blankId &&
-              !wordBreakIndices.contains(next)) {
-            next++;
-          }
-          if (next < ids.length &&
-              !wordBreakIndices.contains(next) &&
-              isVowel(ids[next])) {
-            final v = ids[next];
-            buf.write(_vowelStandalone(v));
-            hasPrevConsonant = false;
-            atWordStart = false;
-            i = next + 1;
-            continue;
-          }
-        }
-        buf.write(_consonants[id - 2]);
-        // Collapse immediately adjacent identical consonants within the same
-        // word into Arabic shadda (ّ).
+        // Peek ahead past blanks within the same word.
         var next = i + 1;
         while (next < ids.length &&
             ids[next] == blankId &&
             !wordBreakIndices.contains(next)) {
           next++;
         }
-        if (next < ids.length &&
-            !wordBreakIndices.contains(next) &&
-            ids[next] == id) {
+        final nextInWord =
+            (next < ids.length && !wordBreakIndices.contains(next)) ? ids[next] : null;
+
+        // Render word-initial hamza + vowel as natural Arabic أَ / إِ / أُ / آ.
+        if (atWordStart && id == hamzaId && nextInWord != null && isVowel(nextInWord)) {
+          buf.write(_vowelStandalone(nextInWord));
+          hasPrevConsonant = false;
+          atWordStart = false;
+          prevVowel = nextInWord;
+          i = next + 1;
+          continue;
+        }
+
+        // Render medial/final hamza with its proper Arabic seat (`ؤ`, `ئ`, `أ`, `ء`).
+        final charToWrite = (!atWordStart && id == hamzaId)
+            ? _hamzaSeat(prevVowel, (nextInWord != null && isVowel(nextInWord)) ? nextInWord : null)
+            : _consonants[id - 2];
+        buf.write(charToWrite);
+
+        // Collapse immediately adjacent identical consonants within the same
+        // word into Arabic shadda (ّ).
+        if (nextInWord == id) {
           buf.write('\u0651');
           i = next + 1;
-        } else {
-          i++;
+          prevVowel = null;
+          hasPrevConsonant = true;
+          atWordStart = false;
+          continue;
         }
+
+        // Add subtle sukun (`ْ`) on medial vowelless consonants (e.g. `بِسْمِ`, `يُؤْمِنُون`)
+        // so displayed words read naturally like real Arabic!
+        final hasNextConsonantInWord = nextInWord != null &&
+            (isConsonant(nextInWord) || nextInWord == ikhfaNasalId);
+        if (hasNextConsonantInWord && !(id == 28 && prevVowel == longUuId) && !(id == 29 && prevVowel == longIiId)) {
+          buf.write('\u0652');
+        }
+        i++;
         hasPrevConsonant = true;
         atWordStart = false;
+        prevVowel = null;
       } else if (id == ikhfaNasalId) {
         buf.write('ن\u0652');
         hasPrevConsonant = false;
         atWordStart = false;
+        prevVowel = null;
         i++;
       } else if (isVowel(id)) {
         if (hasPrevConsonant) {
@@ -171,6 +201,7 @@ class TajweedPhonemeFormatter {
         }
         hasPrevConsonant = false;
         atWordStart = false;
+        prevVowel = id;
         i++;
       } else {
         i++;

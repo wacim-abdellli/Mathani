@@ -590,12 +590,24 @@ class ReciteAyahStage extends StatelessWidget {
                   label: const Text('أعد الآية للمتابعة', style: TextStyle(fontSize: 12)),
                 ),
                 if (ctrl.wavFor(verse.verseNumber) != null)
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
-                    onPressed: () => ctrl.playOwnVoice(verse.verseNumber),
-                    icon: const Icon(Icons.headphones_rounded, size: 16),
-                    label: const Text('استمع لتسجيلك', style: TextStyle(fontSize: 12)),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+                  onPressed: () => ctrl.playOwnVoice(verse.verseNumber),
+                  icon: Icon(
+                    ctrl.replayingOwnVoice && ctrl.replayingVerse == verse.verseNumber
+                        ? Icons.stop_rounded
+                        : Icons.headphones_rounded,
+                    size: 16,
                   ),
+                  label: Text(
+                    ctrl.replayingOwnVoice && ctrl.replayingVerse == verse.verseNumber
+                        ? 'إيقاف'
+                        : (ctrl.wavDurationSeconds(verse.verseNumber) != null
+                            ? 'استمع لتسجيلك (${formatNum(ctrl.wavDurationSeconds(verse.verseNumber)!)} ث)'
+                            : 'استمع لتسجيلك'),
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
                 OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
                   onPressed: () => ctrl.playQariForAyah(verse.verseNumber),
@@ -763,6 +775,13 @@ class ReciteAyahStage extends StatelessWidget {
           ctrl.cancelAutoRetry();
           onInspectFlag(verse, flagObj!);
         },
+        child: chip,
+      );
+    }
+    // Tarteel-style direct tap-to-peek on ANY hidden word without stopping the mic!
+    if (hiddenPending) {
+      return GestureDetector(
+        onTap: () => ctrl.revealWord(verse.verseNumber, wIdx),
         child: chip,
       );
     }

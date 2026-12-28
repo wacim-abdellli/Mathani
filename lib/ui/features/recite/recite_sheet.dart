@@ -148,6 +148,47 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
               ),
               _buildHeader(),
               Divider(height: 1, color: p.borderSubtle),
+              if (_ctrl.inlineNoticeAr != null)
+                Container(
+                  margin: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: (p.isDark ? const Color(0xFFF07167) : const Color(0xFFB92B27))
+                        .withValues(alpha: p.isDark ? 0.16 : 0.10),
+                    borderRadius: AtlasRadii.mdBorder,
+                    border: Border.all(
+                      color: (p.isDark ? const Color(0xFFF07167) : const Color(0xFFB92B27))
+                          .withValues(alpha: 0.55),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.error_outline_rounded,
+                        size: 16,
+                        color: p.isDark ? const Color(0xFFF07167) : const Color(0xFFB92B27),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _ctrl.inlineNoticeAr!,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.2,
+                            fontWeight: FontWeight.w700,
+                            color: p.isDark ? const Color(0xFFF07167) : const Color(0xFFB92B27),
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        onPressed: _ctrl.dismissInlineNotice,
+                        icon: Icon(Icons.close_rounded, size: 16, color: p.textMuted),
+                      ),
+                    ],
+                  ),
+                ),
               Expanded(
                 child: _ctrl.switchingSurah
                     ? _buildLoading('جارٍ تحميل السورة...')

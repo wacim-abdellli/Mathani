@@ -4,9 +4,9 @@ import 'package:ayah_atlas/data/services/tajweed_former_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('encodePcm16ToWav emits valid 44-byte RIFF/WAVE PCM16 header', () {
+  test('encodePcm16ToWav emits valid 44-byte RIFF/WAVE PCM16 header (raw & padded)', () {
     final samples = Int16List.fromList([0, 1000, -1000, 32767, -32768]);
-    final wav = encodePcm16ToWav(samples, sampleRate: 16000);
+    final wav = encodePcm16ToWav(samples, sampleRate: 16000, padMs: 0, fadeMs: 0);
     expect(wav.length, 44 + samples.length * 2);
     expect(String.fromCharCodes(wav.sublist(0, 4)), 'RIFF');
     expect(String.fromCharCodes(wav.sublist(8, 12)), 'WAVE');
@@ -20,6 +20,13 @@ void main() {
     expect(bd.getUint32(40, Endian.little), samples.length * 2);
     expect(bd.getInt16(44 + 2, Endian.little), 1000);
     expect(bd.getInt16(44 + 4, Endian.little), -1000);
+
+    // Default padded WAV cushions both ends with 80 ms silence (1280 samples each).
+    final padded = encodePcm16ToWav(samples, sampleRate: 16000);
+    expect(padded.length, 44 + (samples.length + 1280 * 2) * 2);
+    final pbd = ByteData.sublistView(padded);
+    expect(pbd.getInt16(44, Endian.little), 0);
+    expect(pbd.getInt16(padded.length - 2, Endian.little), 0);
   });
 
   test('PcmTakeBuffer keeps monotonic timestamps after dropping oldest chunks', () {
