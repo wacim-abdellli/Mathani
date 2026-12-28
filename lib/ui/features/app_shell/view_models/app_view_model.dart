@@ -130,6 +130,7 @@ class AppViewModel extends ChangeNotifier {
   final List<BookmarkEntry> bookmarks = [];
   final List<QuizResult> quizResults = [];
   final Set<int> favoriteReciters = {};
+  final Map<String, int> reciteResumeVerses = {};
   bool reviewRemindersEnabled = false;
   bool _welcomeNotifShown = false;
   Timer? _positionSaveDebounce;
@@ -349,6 +350,16 @@ class AppViewModel extends ChangeNotifier {
         reviewRemindersEnabled = savedSettings['reviewRemindersEnabled'] == 'true';
       }
       _welcomeNotifShown = savedSettings['welcomeNotificationShown'] == 'true';
+      reciteResumeVerses.clear();
+      for (final entry in savedSettings.entries) {
+        if (entry.key.startsWith('recite_resume_')) {
+          final scopeKey = entry.key.substring('recite_resume_'.length);
+          final parsedVerse = int.tryParse(entry.value);
+          if (parsedVerse != null && parsedVerse > 0) {
+            reciteResumeVerses[scopeKey] = parsedVerse;
+          }
+        }
+      }
 
       progress
         ..clear()
@@ -1852,6 +1863,22 @@ class AppViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  int? savedReciteResumeVerse(String scopeKey) => reciteResumeVerses[scopeKey];
+
+  void saveReciteResumeVerse(String scopeKey, int verseNumber) {
+    if (verseNumber <= 0) return;
+    if (reciteResumeVerses[scopeKey] == verseNumber) return;
+    reciteResumeVerses[scopeKey] = verseNumber;
+    _persistSetting('recite_resume_$scopeKey', verseNumber.toString());
+  }
+
+  void clearReciteResumeVerse(String scopeKey) {
+    final had = reciteResumeVerses.remove(scopeKey) != null;
+    if (had) {
+      _persistSetting('recite_resume_$scopeKey', '');
+    }
+  }
+
   Future<void> resetAllProgress() async {
     await _storageService.clearAllLearnerData();
     progress.clear();
@@ -1859,6 +1886,7 @@ class AppViewModel extends ChangeNotifier {
     readingPositions.clear();
     bookmarks.clear();
     quizResults.clear();
+    reciteResumeVerses.clear();
     peekCount = 0;
     final starter = _starterCard(_clock());
     schedules[starter.targetId] = starter;

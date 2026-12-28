@@ -6,6 +6,7 @@ import 'package:quranlab_tajweedformer/quranlab_tajweedformer.dart';
 
 import '../../../domain/models/quran_models.dart';
 import '../../../domain/use_cases/tajweed_feedback_engine.dart';
+import '../../../domain/use_cases/tajweed_multihead_audit.dart';
 import '../../../domain/use_cases/tajweed_phoneme_formatter.dart';
 
 /// How Mathani evaluates a Hafs recitation (built strictly on calibrated
@@ -67,8 +68,8 @@ enum ReciteHidePolicy {
   /// Default: reveals words neutrally as **settled** tokens track through them.
   revealSettled('كشف متدرّج'),
 
-  /// Keeps the ayah hidden until finished (zero spoilers).
-  fullyHidden('مخفي تمامًا'),
+  /// Keeps the ayah hidden until the take passes (zero spoilers / zero false reveal).
+  fullyHidden('مخفي حتى الإتقان'),
 
   /// Keeps all canonical words visible while following.
   visible('ظاهر');
@@ -111,6 +112,7 @@ class AyahFlagInfo {
     this.heardArabic,
     this.detailArabic,
     this.isWordLevel = false,
+    this.isWholeAyah = false,
     this.isMadd = false,
     this.isExperimental = false,
     this.maddClass,
@@ -137,6 +139,9 @@ class AyahFlagInfo {
 
   /// `true` when emitted by the validated `word` readout rather than a specific site.
   final bool isWordLevel;
+
+  /// `true` when flagging the whole ayah (e.g. reciting a different ayah).
+  final bool isWholeAyah;
   final bool isMadd;
   final bool isExperimental;
 
@@ -152,7 +157,7 @@ class AyahFlagInfo {
 
   /// Coarse Tajweed category for color coding & end-of-session scorecard.
   String get tajweedCategory => switch (siteClass) {
-        'cons_sub' || 'cons_del' || 'word' => 'letters',
+        'cons_sub' || 'cons_del' || 'word' || 'wrong_ayah' || 'word_sub' || 'word_del' => 'letters',
         'vowel_sub' || 'vowel_del' || 'vowel_ins' => 'vowels',
         'madd' || 'short_to_long' || 'long_to_short' => 'madd',
         'qalqalah' => 'qalqalah',
@@ -160,11 +165,16 @@ class AyahFlagInfo {
       };
 
   /// Concise Arabic micro-tag shown on flagged word chips.
-  String get shortTagAr => switch (tajweedCategory) {
-        'vowels' => 'حركة',
-        'madd' => 'مدّ',
-        'qalqalah' => 'قلقلة',
-        _ => 'حرف',
+  String get shortTagAr => switch (siteClass) {
+        'wrong_ayah' => 'آية مختلفة',
+        'word_sub' => 'كلمة مختلفة',
+        'word_del' => 'كلمة ناقصة',
+        _ => switch (tajweedCategory) {
+            'vowels' => 'حركة',
+            'madd' => 'مدّ',
+            'qalqalah' => 'قلقلة',
+            _ => 'حرف',
+          },
       };
 
   String? get maddClassLabelAr => switch (maddClass) {
@@ -239,6 +249,9 @@ class AyahTakeResult {
 
 /// Maps calibrated engine class identifiers to calm, non-ruling Arabic labels.
 String reciteClassLabelAr(String siteClass) => switch (siteClass) {
+      'wrong_ayah' => 'يبدو أنك قرأت آية أخرى',
+      'word_sub' => 'كلمة مختلفة عن الآية',
+      'word_del' => 'كلمة لم تُسمَع في التلاوة',
       'word' => 'راجع هذه الكلمة',
       'vowel_sub' => 'اختلاف محتمل في الحركة',
       'vowel_del' => 'حركة غير مسموعة',
@@ -295,6 +308,22 @@ List<AyahFlagInfo> buildCalibratedAyahFlags({
   required int displayWordCount,
 }) {
   if (mode == ReciteMode.free) return const [];
+
+  // Measured whole-ayah mismatch check (stops wrong-ayah takes with one clear red alert).
+  final auditFlags = eval.multiHeadAudit?.flags ?? const <MultiHeadFlag>[];
+  for (final af in auditFlags) {
+    if (af.kind == MultiHeadFlagKind.wrongAyah) {
+      return [
+        AyahFlagInfo(
+          phoneticWordIndex: 0,
+          displayWordIndex: 0,
+          siteClass: 'wrong_ayah',
+          labelAr: reciteClassLabelAr('wrong_ayah'),
+          isWholeAyah: true,
+        ),
+      ];
+    }
+  }
 
   final lastWordIdx = phoneticCount > 0 ? phoneticCount - 1 : -1;
   final wordPreset = switch (preset) {
@@ -465,6 +494,78 @@ List<AyahFlagInfo> buildCalibratedAyahFlags({
           ),
         );
       }
+    }
+  }
+
+  // Pass 4: Measured multi-head whole-word swap (`word_sub`), skipped word
+  // (`word_del`), and optional single-unit confirmation (`siteConfirm`).
+  for (final af in auditFlags) {
+    if (af.kind == MultiHeadFlagKind.wrongAyah) continue;
+    if (waslBoundary && af.wordIndex == lastWordIdx) continue;
+    final dIdx = TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
+      af.wordIndex,
+      phoneticCount,
+      displayWordCount,
+    );
+    if (af.kind == MultiHeadFlagKind.wordSub) {
+      final expAr = af.expectedUnits.isNotEmpty
+          ? TajweedPhonemeFormatter.formatUnitIds(af.expectedUnits)
+          : null;
+      final heardAr = af.heardUnits.isNotEmpty
+          ? TajweedPhonemeFormatter.formatUnitIds(af.heardUnits)
+          : null;
+      flagsByDisplayWord[dIdx] = (
+        info: AyahFlagInfo(
+          phoneticWordIndex: af.wordIndex,
+          displayWordIndex: dIdx,
+          siteClass: 'word_sub',
+          labelAr: reciteClassLabelAr('word_sub'),
+          expectedArabic: expAr,
+          heardArabic: heardAr,
+          isWordLevel: true,
+        ),
+        score: af.score,
+        priority: 4,
+      );
+    } else if (af.kind == MultiHeadFlagKind.wordDel) {
+      final expAr = af.expectedUnits.isNotEmpty
+          ? TajweedPhonemeFormatter.formatUnitIds(af.expectedUnits)
+          : null;
+      flagsByDisplayWord[dIdx] = (
+        info: AyahFlagInfo(
+          phoneticWordIndex: af.wordIndex,
+          displayWordIndex: dIdx,
+          siteClass: 'word_del',
+          labelAr: reciteClassLabelAr('word_del'),
+          expectedArabic: expAr,
+          heardArabic: '—',
+          isWordLevel: true,
+        ),
+        score: af.score,
+        priority: 4,
+      );
+    } else if (af.kind == MultiHeadFlagKind.siteConfirm) {
+      final expAr = af.expectedUnits.isNotEmpty
+          ? TajweedPhonemeFormatter.formatUnitIds(af.expectedUnits)
+          : null;
+      final heardAr = af.heardUnits.isNotEmpty
+          ? TajweedPhonemeFormatter.formatUnitIds(af.heardUnits)
+          : null;
+      flagsByDisplayWord.putIfAbsent(
+        dIdx,
+        () => (
+          info: AyahFlagInfo(
+            phoneticWordIndex: af.wordIndex,
+            displayWordIndex: dIdx,
+            siteClass: af.siteClass,
+            labelAr: reciteClassLabelAr(af.siteClass),
+            expectedArabic: expAr,
+            heardArabic: heardAr,
+          ),
+          score: af.score,
+          priority: _sitePriority(af.siteClass),
+        ),
+      );
     }
   }
 

@@ -101,14 +101,14 @@ class ReciteController extends ChangeNotifier {
   int _dlTotal = 0;
   bool _switchingSurah = false;
 
-  // Preferences (default: ultra-fast calibrated check, red blocking + auto-retry!)
+  // Preferences (default: zero false reveal, persistent red notes until fixed!)
   ReciteMode _mode = ReciteMode.memorization;
   ReciteFlow _flow = ReciteFlow.pauseOnNote;
   ReciteRhythm _rhythm = ReciteRhythm.fast;
-  ReciteHidePolicy _hidePolicy = ReciteHidePolicy.revealSettled;
+  ReciteHidePolicy _hidePolicy = ReciteHidePolicy.fullyHidden;
   String _tajweedPreset = 'strict';
   bool _optInQalqalah = false;
-  bool _autoRetryOnNote = true;
+  bool _autoRetryOnNote = false;
   bool _autoRetryActive = false;
   bool _showLiveMirror = false;
   bool _showTajweedGuide = false;
@@ -251,8 +251,40 @@ class ReciteController extends ChangeNotifier {
   int get liveSettledRevealCount => _liveSettledRevealCount;
   int get liveCursorDisplayIdx => _liveCursorDisplayIdx;
   int get activeIdx => _activeIdx;
+  bool get hasResumeProgress => _activeIdx > 0 || _resultsByVerse.isNotEmpty;
   bool get showResults => _showResults;
   int? get savedNextReviewDays => _savedNextReviewDays;
+
+  String get _resumeScopeKey {
+    final suffix = switch (_scopeKind) {
+      ReciteScopeKind.branch => '${_selectedBranchIdx ?? 0}',
+      ReciteScopeKind.customRange => '${_customStartVerse}_$_customEndVerse',
+      ReciteScopeKind.fullSurah => 'all',
+      ReciteScopeKind.retryNoted => 'retry',
+    };
+    return 's${_currentSpec.surahNumber}_${_scopeKind.name}_$suffix';
+  }
+
+  void _saveResumePoint() {
+    if (_scopeKind == ReciteScopeKind.retryNoted) return;
+    if (isSessionFinished) return;
+    final v = activeVerse;
+    if (v == null) return;
+    vm.saveReciteResumeVerse(_resumeScopeKey, v.verseNumber);
+  }
+
+  void _restoreResumePoint() {
+    if (_scopeKind == ReciteScopeKind.retryNoted) return;
+    final savedVerse = vm.savedReciteResumeVerse(_resumeScopeKey);
+    if (savedVerse == null) return;
+    final list = activeVerses;
+    final idx = list.indexWhere((v) => v.verseNumber == savedVerse);
+    if (idx > 0) {
+      _activeIdx = idx;
+      _isPaused = true;
+      _calmHintAr = 'استئناف من الآية ${formatNum(savedVerse)} — اضغط الميكروفون للمتابعة';
+    }
+  }
 
   String? takeSnackNotice() {
     final msg = _snackNotice;
@@ -388,8 +420,9 @@ class ReciteController extends ChangeNotifier {
   /// Chooses instant zero-download Self-Recite mode for Warsh / Qalun.
   void enterSelfReciteMode() {
     _selfReciteMode = true;
+    _restoreResumePoint();
     _stage = ReciteStage.ready;
-    _calmHintAr = 'اقرأ الآية ثم قيّم تلاوتك بهدوء أو استمع للقارئ.';
+    _calmHintAr ??= 'اقرأ الآية ثم قيّم تلاوتك بهدوء أو استمع للقارئ.';
     _safeNotify();
   }
 
@@ -432,6 +465,7 @@ class ReciteController extends ChangeNotifier {
         _safeNotify();
       });
       await _rebuildPlaceFollower();
+      _restoreResumePoint();
       unawaited(_tf.warmUpEngineWorker());
       unawaited(_loadTajweedGuideForActive());
       _stage = ReciteStage.ready;
@@ -577,6 +611,7 @@ class ReciteController extends ChangeNotifier {
     _scopeKind = branchIdx == null ? ReciteScopeKind.fullSurah : ReciteScopeKind.branch;
     _selectedBranchIdx = branchIdx;
     _resetStateFields();
+    _restoreResumePoint();
     await _rebuildPlaceFollower();
     _safeNotify();
   }
@@ -590,6 +625,7 @@ class ReciteController extends ChangeNotifier {
     _customEndVerse = hi;
     _selectedBranchIdx = null;
     _resetStateFields();
+    _restoreResumePoint();
     await _rebuildPlaceFollower();
     _safeNotify();
   }
@@ -652,6 +688,7 @@ class ReciteController extends ChangeNotifier {
         _selectedBranchIdx = null;
       }
       _resetStateFields();
+      _restoreResumePoint();
       await _rebuildPlaceFollower();
     } finally {
       _switchingSurah = false;
@@ -665,14 +702,18 @@ class ReciteController extends ChangeNotifier {
     if (isHoldingActiveAyah && idx > _activeIdx) return;
     cancelAutoRetry();
     _activeIdx = idx.clamp(0, list.length - 1);
-    _pausedOnNote = false;
+    _pausedOnNote = _resultsByVerse[activeVerse?.verseNumber]?.isActiveNote == true;
     _calmHintAr = null;
+    _saveResumePoint();
     if (_showTajweedGuide) unawaited(_loadTajweedGuideForActive());
     _safeNotify();
   }
 
   void resetSession() {
     unawaited(stopAllListening());
+    if (_scopeKind != ReciteScopeKind.retryNoted) {
+      vm.clearReciteResumeVerse(_resumeScopeKey);
+    }
     _resetStateFields();
     _safeNotify();
   }
@@ -704,6 +745,9 @@ class ReciteController extends ChangeNotifier {
 
   void openSummary() {
     _showResults = true;
+    if (_scopeKind != ReciteScopeKind.retryNoted) {
+      vm.clearReciteResumeVerse(_resumeScopeKey);
+    }
     unawaited(_persistCompletionIfNeeded());
     _safeNotify();
   }
@@ -870,7 +914,10 @@ class ReciteController extends ChangeNotifier {
     if (activeVerse?.verseNumber == verseNumber && _pausedOnNote) {
       _pausedOnNote = false;
       final list = activeVerses;
-      if (_activeIdx + 1 < list.length) _activeIdx++;
+      if (_activeIdx + 1 < list.length) {
+        _activeIdx++;
+        _saveResumePoint();
+      }
     }
     if (isSessionFinished) {
       unawaited(_persistCompletionIfNeeded());
@@ -904,7 +951,8 @@ class ReciteController extends ChangeNotifier {
     _safeNotify();
   }
 
-  /// Retries one specific ayah cleanly (clears previous note, keeps other progress).
+  /// Retries one specific ayah while keeping its existing red note visibly
+  /// pinned on screen until the new take actually passes.
   Future<void> retrySingleAyah(int verseNumber) async {
     cancelAutoRetry();
     await stopOwnVoiceReplay();
@@ -912,10 +960,10 @@ class ReciteController extends ChangeNotifier {
     final idx = list.indexWhere((v) => v.verseNumber == verseNumber);
     if (idx < 0) return;
     _activeIdx = idx;
-    _resultsByVerse.remove(verseNumber);
     _peekedFlagWordsByVerse.remove(verseNumber);
     _pausedOnNote = false;
     _showResults = false;
+    _saveResumePoint();
     _safeNotify();
     if (!_selfReciteMode) {
       await startListening();
@@ -948,6 +996,7 @@ class ReciteController extends ChangeNotifier {
     final list = activeVerses;
     if (_activeIdx + 1 < list.length) {
       _activeIdx++;
+      _saveResumePoint();
     } else {
       openSummary();
     }
@@ -969,11 +1018,8 @@ class ReciteController extends ChangeNotifier {
   Future<void> toggleListen() async {
     if (_isEvaluating) return;
     if (_isListening) {
-      await finishCurrentAyahManually();
-      return;
-    }
-    if (_pausedOnNote && activeVerse != null) {
-      await retrySingleAyah(activeVerse!.verseNumber);
+      // Stop strictly in place: freeze active ayah & keep all red/green states intact.
+      await stopAllListening(keepPausedBanner: true);
       return;
     }
     await startListening();
@@ -1303,9 +1349,9 @@ class ReciteController extends ChangeNotifier {
     }
 
     // 3. Natural post-ayah pause (respects learner's chosen rhythm!).
-    //    Also commit if the learner recited most of the ayah (>= 70%) or any
-    //    single-word ayah and then stopped speaking cleanly for >= 1.2s — so a
-    //    dropped final vowel/letter NEVER traps a normal user on the same ayah!
+    //    Also commit if the learner recited most of the ayah (>= 70%), any
+    //    short ayah, OR spoke non-matching words (>= 6 tokens with low match)
+    //    and paused cleanly — so a wrong ayah NEVER gets stuck unjudged!
     final pauseTarget = _rhythm.postAyahSilenceMs;
     if (pauseTarget != null && _sawSpeechInTake && !chunk.speech) {
       final silenceMs = chunk.endMs - _lastSpeechEndMs;
@@ -1316,9 +1362,13 @@ class ReciteController extends ChangeNotifier {
           (phCount <= 2
               ? place.followedWordCount >= phCount
               : place.followedWordCount >= (phCount * 0.70).ceil());
+      final spokenNonMatching = decoded.tokens.length >= 6 &&
+          (place.followedWordCount == 0 ||
+              (phCount >= 3 && place.followedWordCount < (phCount * 0.35).floor()));
       final readyByEnd = place.reachedEnd && silenceMs >= pauseTarget;
       final readyByPause = coveredMost && silenceMs >= (pauseTarget < 1100 ? 1100 : pauseTarget);
-      if (readyByEnd || readyByPause) {
+      final readyByNonMatchingPause = spokenNonMatching && silenceMs >= 1500;
+      if (readyByEnd || readyByPause || readyByNonMatchingPause) {
         unawaited(_commitAyahTake(
           epoch: epoch,
           waslSplitMs: null,
@@ -1355,33 +1405,60 @@ class ReciteController extends ChangeNotifier {
 
     _isEvaluating = true;
     _takeEpoch++;
+    _cancelTimers();
     final oldSession = _currentSession;
     _currentSession = null;
     await _chunkSub?.cancel();
     await _eventSub?.cancel();
     _chunkSub = null;
     _eventSub = null;
+    final replayPcm = _takeBuf.sliceMs(startMs: 0);
+    await _mic.stop();
     await oldSession?.cancel().catchError((Object _) {});
     _handoffQueue.clear();
     _takeBuf.clear();
 
-    HapticFeedback.selectionClick();
+    Uint8List? wavBytes;
+    if (replayPcm.length >= TajweedFormerService.pcmSampleRate ~/ 4) {
+      wavBytes = encodePcm16ToWav(replayPcm);
+      _cacheWav(verse.verseNumber, wavBytes);
+    }
+
+    HapticFeedback.heavyImpact();
     final heardSnippet = _lastHeardArabic.trim();
+    _resultsByVerse[verse.verseNumber] = AyahTakeResult(
+      state: AyahState.noted,
+      heardArabic: heardSnippet,
+      flags: [
+        AyahFlagInfo(
+          phoneticWordIndex: 0,
+          displayWordIndex: 0,
+          siteClass: 'wrong_ayah',
+          labelAr:
+              'قرأت الآية ${formatNum(jumpedVerseNum)} بدلًا من الآية ${formatNum(verse.verseNumber)}',
+          heardArabic: heardSnippet.isNotEmpty ? heardSnippet : null,
+          isWholeAyah: true,
+        ),
+      ],
+      checkedSites: 1,
+      wordCount: displayWordsFor(verse).length,
+      wavBytes: wavBytes,
+    );
     _settledArabic = '';
     _tailArabic = '';
     _liveSettledRevealCount = 0;
     _liveCursorDisplayIdx = 0;
-    _calmHintAr = heardSnippet.isNotEmpty
-        ? 'انتقلت للآية ${formatNum(jumpedVerseNum)} • سمعتُ: «$heardSnippet» — تذكّر الآية ${formatNum(verse.verseNumber)}.'
-        : 'انتقلت إلى الآية ${formatNum(jumpedVerseNum)} — تذكّر الآية ${formatNum(verse.verseNumber)} (يمكنك الضغط على «تلميح»).';
-    _suggestHintGlow = true;
-    _showMidAyahRescue = true;
+    _isListening = false;
+    _isUsingSampleClip = false;
+    _isSpeaking = false;
+    _micLevel = 0.0;
+    _pausedOnNote = true;
     _isEvaluating = false;
+    _calmHintAr =
+        'توقّفت لأنك انتقلت للآية ${formatNum(jumpedVerseNum)} — اضغط الميكروفون لإعادة الآية ${formatNum(verse.verseNumber)}.';
+    _suggestHintGlow = true;
+    _saveResumePoint();
     _safeNotify();
-
-    if (_mic.isRunning) {
-      await _openFreshPushSession();
-    }
   }
 
   Future<void> _recoverUnexpectedSessionEnd(int epoch) async {
@@ -1518,7 +1595,10 @@ class ReciteController extends ChangeNotifier {
       final phTotal = _placeFollower != null && _activeIdx < _placeFollower!.ayahs.length
           ? _placeFollower!.ayahs[_activeIdx].wordCount
           : totalDispWords;
-      final isEarlyPartial = prevPlace != null &&
+      final isNonMatchingSpeech = _lastTokens.length >= 6 &&
+          (prevPlace == null || prevPlace.followedWordCount == 0);
+      final isEarlyPartial = !isNonMatchingSpeech &&
+          prevPlace != null &&
           prevPlace.status == PlaceStatus.inAyah &&
           !prevPlace.reachedEnd &&
           totalDispWords >= 4 &&
@@ -1696,22 +1776,7 @@ class ReciteController extends ChangeNotifier {
         _isListening = false;
         _isUsingSampleClip = false;
         _micLevel = 0.0;
-        if (_autoRetryOnNote && !_disposed && !_isUsingSampleClip) {
-          _autoRetryTimer?.cancel();
-          _autoRetryActive = true;
-          final targetVerse = verse.verseNumber;
-          _autoRetryTimer = Timer(const Duration(milliseconds: 1500), () {
-            if (_disposed || !_pausedOnNote || _isListening || _isEvaluating) {
-              _autoRetryActive = false;
-              _safeNotify();
-              return;
-            }
-            if (activeVerse?.verseNumber == targetVerse) {
-              _autoRetryActive = false;
-              unawaited(retrySingleAyah(targetVerse));
-            }
-          });
-        }
+        _saveResumePoint();
         _safeNotify();
         return;
       }
@@ -1719,6 +1784,7 @@ class ReciteController extends ChangeNotifier {
       HapticFeedback.selectionClick();
       if (hasNextAyah) {
         _activeIdx = verseIdx + 1;
+        _saveResumePoint();
         if (_showTajweedGuide) unawaited(_loadTajweedGuideForActive());
       } else {
         await _mic.stop();
@@ -2000,7 +2066,13 @@ class ReciteController extends ChangeNotifier {
     _tailArabic = '';
     _liveSettledRevealCount = 0;
     _liveCursorDisplayIdx = 0;
-    if (!keepPausedBanner) _isPaused = false;
+    _pausedOnNote = _resultsByVerse[activeVerse?.verseNumber]?.isActiveNote == true;
+    if (!keepPausedBanner) {
+      _isPaused = false;
+    } else if (_activeIdx >= 0 && activeVerse != null) {
+      _isPaused = true;
+    }
+    _saveResumePoint();
     _safeNotify();
   }
 
@@ -2048,6 +2120,7 @@ class ReciteController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _saveResumePoint();
     _disposed = true;
     _takeEpoch++;
     _cancelTimers();

@@ -3,11 +3,57 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:ayah_atlas/data/services/audio_playback_service.dart';
+import 'package:ayah_atlas/data/services/ayat_timing_service.dart';
+import 'package:ayah_atlas/data/services/canonical_asset_service.dart';
+import 'package:ayah_atlas/data/services/local_storage_service.dart';
+import 'package:ayah_atlas/domain/models/quran_models.dart';
+import 'package:ayah_atlas/domain/use_cases/fsrs_and_recall.dart';
 import 'package:ayah_atlas/domain/use_cases/tajweed_feedback_engine.dart';
+import 'package:ayah_atlas/domain/use_cases/tajweed_multihead_audit.dart';
 import 'package:ayah_atlas/domain/use_cases/tajweed_phoneme_formatter.dart';
+import 'package:ayah_atlas/ui/features/app_shell/view_models/app_view_model.dart';
+import 'package:ayah_atlas/ui/features/recite/recite_controller.dart';
 import 'package:ayah_atlas/ui/features/recite/recite_models.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quranlab_tajweedformer/quranlab_tajweedformer.dart';
+
+class _TestCanonicalService implements CanonicalAssetService {
+  @override
+  Future<List<SurahCatalogEntry>> loadSurahCatalog() async => const [];
+  @override
+  Future<List<CanonicalVerse>> loadSurahVerses(String editionId, int surahNumber) async => const [];
+  @override
+  Future<List<CanonicalVerse>> searchVerses(String editionId, String normalizedQuery, {int limit = 30}) async => const [];
+  @override
+  Future<List<CanonicalVerse>> loadAllEditionVerses(String editionId) async => const [];
+}
+
+class _TestAudioService implements AudioPlaybackService {
+  @override
+  int? get playingVerse => null;
+  @override
+  SurahTimingTable? get activeTiming => null;
+  @override
+  Future<SurahTimingTable?> preloadTiming({required int readId, required int surahNumber, required int expectedVerseCount}) async => null;
+  @override
+  Future<SurahTimingTable?> playContinuousSurah({required ReciterInfo reciter, required int surahNumber, required int startVerse, required int expectedVerseCount, int? endVerse, int repeatCount = 1, double playbackRate = 1.0, List<CanonicalVerse>? verses, required void Function(int? verse) onStateChange, void Function(AudioPlaybackSnapshot snapshot)? onSnapshot}) async => null;
+  @override
+  Future<void> playVerse({required AudioEdition audioEdition, required int surahNumber, required int verseNumber, required int repeatCount, double playbackRate = 1.0, int? autoAdvanceEndVerse, required void Function(int? verse) onStateChange, void Function(AudioPlaybackSnapshot snapshot)? onSnapshot}) async {}
+  @override
+  Future<void> setPlaybackRateLive(double rate) async {}
+  @override
+  Future<void> pause() async {}
+  @override
+  Future<void> resume() async {}
+  @override
+  Future<void> seek(Duration position) async {}
+  @override
+  Future<void> stop({void Function(int?)? onStateChange}) async {}
+  @override
+  void dispose() {}
+}
 
 Map<String, EngineHeadMatrix> _decodeHeads(Map<String, dynamic> rawHeads) {
   final out = <String, EngineHeadMatrix>{};
@@ -436,6 +482,137 @@ void main() {
       expect(card.madd, 1);
       expect(card.qalqalah, 0);
       expect(card.topFocusLabelAr, 'الحركات');
+    });
+  });
+
+  group('Phase 1 UX guarantees: persistent red, stop/resume, zero false reveal', () {
+    test('AppViewModel persists and clears Tasmee\'a resume verse across restarts', () async {
+      final store = InMemoryLocalStorageService();
+      final vm1 = AppViewModel(
+        canonicalService: _TestCanonicalService(),
+        audioService: _TestAudioService(),
+        storageService: store,
+      );
+      await vm1.init();
+      expect(vm1.savedReciteResumeVerse('s2_branch_0'), isNull);
+      vm1.saveReciteResumeVerse('s2_branch_0', 7);
+      await Future<void>.delayed(Duration.zero);
+
+      final vm2 = AppViewModel(
+        canonicalService: _TestCanonicalService(),
+        audioService: _TestAudioService(),
+        storageService: store,
+      );
+      await vm2.init();
+      expect(vm2.savedReciteResumeVerse('s2_branch_0'), 7);
+
+      vm2.clearReciteResumeVerse('s2_branch_0');
+      await Future<void>.delayed(Duration.zero);
+      final vm3 = AppViewModel(
+        canonicalService: _TestCanonicalService(),
+        audioService: _TestAudioService(),
+        storageService: store,
+      );
+      await vm3.init();
+      expect(vm3.savedReciteResumeVerse('s2_branch_0'), isNull);
+    });
+
+    test('buildCalibratedAyahFlags maps wrong_ayah to a single whole-ayah flag', () {
+      const dummyAudit = MultiHeadAuditResult(
+        calibrationSha256: 'test',
+        context: 'c8_l64',
+        profileActive: true,
+        ayahGaps: {},
+        wordMetrics: [],
+        siteConfirmMetrics: [],
+        flags: [
+          MultiHeadFlag(
+            kind: MultiHeadFlagKind.wrongAyah,
+            wordIndex: 0,
+            unitIndex: 0,
+            siteClass: 'wrong_ayah',
+            score: 5.5,
+            expectedUnits: [3, 31],
+            heardUnits: [4, 32],
+          ),
+        ],
+      );
+      const dummyEval = EngineResult(
+        path: [3, 31],
+        pathWord: [0, 0],
+        sites: [],
+        words: [],
+        spans: [],
+        shortVowelMedianFrames: null,
+        maddItems: [],
+        qalqalahItems: [],
+        geminationItems: [],
+        mustFlag: {},
+        activePreset: 'strict',
+        multiHeadAudit: dummyAudit,
+      );
+      final flags = buildCalibratedAyahFlags(
+        eval: dummyEval,
+        mode: ReciteMode.memorization,
+        preset: 'strict',
+        optInQalqalah: false,
+        waslBoundary: false,
+        phoneticCount: 1,
+        displayWordCount: 1,
+      );
+      expect(flags.length, 1);
+      expect(flags.first.siteClass, 'wrong_ayah');
+      expect(flags.first.isWholeAyah, isTrue);
+      expect(ReciteHidePolicy.fullyHidden.labelAr, 'مخفي حتى الإتقان');
+    });
+
+    test('ReciteController defaults to fullyHidden and autoRetryOnNote == false', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      for (final name in [
+        'xyz.luan/audioplayers.global',
+        'xyz.luan/audioplayers',
+        'com.llfbandit.record/messages',
+      ]) {
+        messenger.setMockMethodCallHandler(MethodChannel(name), (_) async => null);
+      }
+      final store = InMemoryLocalStorageService();
+      final vm = AppViewModel(
+        canonicalService: _TestCanonicalService(),
+        audioService: _TestAudioService(),
+        storageService: store,
+      );
+      await vm.init();
+      vm.saveReciteResumeVerse('s1_fullSurah_all', 3);
+      final verses = [
+        for (var i = 1; i <= 4; i++)
+          CanonicalVerse(
+            verseUid: '1:$i',
+            editionId: kHafsEditionId,
+            surahNumber: 1,
+            verseNumber: i,
+            textUthmani: 'آية $i',
+            searchNormalized: 'آية $i',
+            sha256VerseHash: 'h$i',
+          ),
+      ];
+      final spec = SurahTreeSpec(
+        surahNumber: 1,
+        nameAr: 'سورة الفاتحة',
+        subtitleAr: '',
+        centralThemeAr: 'الفاتحة',
+        hafsCount: 4,
+        warshCount: 4,
+        branches: const [],
+      );
+      final ctrl = ReciteController(vm: vm, specOverride: spec, versesOverride: verses);
+      expect(ctrl.hidePolicy, ReciteHidePolicy.fullyHidden);
+      expect(ctrl.autoRetryOnNote, isFalse);
+      // Enter self-recite mode to verify exact resume point restores to verse 3 (idx 2).
+      ctrl.enterSelfReciteMode();
+      expect(ctrl.activeIdx, 2);
+      expect(ctrl.activeVerse?.verseNumber, 3);
+      ctrl.dispose();
     });
   });
 }

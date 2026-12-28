@@ -104,7 +104,9 @@ class _WordInspectorBody extends StatelessWidget {
                     children: [
                       Text(
                         flag != null
-                            ? '${flag!.labelAr} • كلمة ${formatNum(flag!.displayWordIndex + 1)}'
+                            ? (flag!.isWholeAyah
+                                ? flag!.labelAr
+                                : '${flag!.labelAr} • كلمة ${formatNum(flag!.displayWordIndex + 1)}')
                             : 'مراجعة الآية ${formatNum(verse.verseNumber)}',
                         style: AtlasTypography.cardTitle(p.textPrimary).copyWith(fontSize: 15.5),
                       ),
@@ -120,7 +122,7 @@ class _WordInspectorBody extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 14),
-            if (displayWord != null)
+            if (displayWord != null && flag?.isWholeAyah != true)
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                 decoration: BoxDecoration(
