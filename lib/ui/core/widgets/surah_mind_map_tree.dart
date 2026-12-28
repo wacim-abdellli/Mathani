@@ -1621,13 +1621,25 @@ class _SurahMindMapTreeState extends State<SurahMindMapTree> {
 
   Widget _buildMuqattaatBadge() {
     final p = widget.palette;
+    final isShuraSplit = widget.spec.surahNumber == 42 && !widget.isWarsh;
+    final isPlaying = widget.playingVerse == 1 || (isShuraSplit && widget.playingVerse == 2);
+    final isHighlighted = widget.highlightedVerse == 1 || (isShuraSplit && widget.highlightedVerse == 2);
+    final isBookmarked = widget.bookmarkedVerses.contains(1) || (isShuraSplit && widget.bookmarkedVerses.contains(2));
     return MuqattaatHubBadge(
       surahNumber: widget.spec.surahNumber,
       verseMap: _verseMap,
       fontFamily: _fontFamily,
       palette: p,
       isWarsh: widget.isWarsh,
-      onTap: () {
+      isPlaying: isPlaying,
+      isAudioPaused: widget.isAudioPaused,
+      isHighlighted: isHighlighted,
+      isBookmarked: isBookmarked,
+      playingIndicator: isPlaying
+          ? _AudioWaveBars(color: p.brandPrimaryText, paused: widget.isAudioPaused)
+          : null,
+      onTap: () => widget.onPlayVerse(1),
+      onInspect: () {
         final v1 = _verseMap[1];
         if (v1 != null && widget.onInspectVerse != null) {
           widget.onInspectVerse!(v1, p.swatch(ThematicColorKey.deepGold));

@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../../../data/services/recitation_model_service.dart';
+import '../../../data/services/tajweed_former_service.dart';
 import '../../../data/services/tafsir_service.dart';
 import '../../../domain/models/quran_models.dart';
 import '../../../domain/use_cases/fsrs_and_recall.dart';
@@ -669,9 +669,10 @@ class _ReciteModelSettingsRow extends StatefulWidget {
 }
 
 class _ReciteModelSettingsRowState extends State<_ReciteModelSettingsRow> {
-  final RecitationModelService _service = RecitationModelService();
+  final TajweedFormerService _tf = TajweedFormerService.instance;
   bool _loading = true;
   bool _ready = false;
+  int _sizeBytes = 0;
   bool _downloading = false;
   double _progress = 0.0;
 
@@ -684,12 +685,31 @@ class _ReciteModelSettingsRowState extends State<_ReciteModelSettingsRow> {
   }
 
   Future<void> _refresh() async {
-    final ready = await _service.isDownloaded();
-    if (!mounted) return;
-    setState(() {
-      _ready = ready;
-      _loading = false;
-    });
+    if (!_tf.hasKey) {
+      if (!mounted) return;
+      setState(() {
+        _ready = false;
+        _sizeBytes = 0;
+        _loading = false;
+      });
+      return;
+    }
+    try {
+      final st = await _tf.storage();
+      final bytes = st.models.fold<int>(0, (sum, m) => sum + m.bytes);
+      if (!mounted) return;
+      setState(() {
+        _sizeBytes = bytes;
+        _ready = bytes > 0 || _tf.isModelReady;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _ready = _tf.isModelReady;
+        _loading = false;
+      });
+    }
   }
 
   Future<void> _download() async {
@@ -698,26 +718,29 @@ class _ReciteModelSettingsRowState extends State<_ReciteModelSettingsRow> {
       _progress = 0.0;
     });
     try {
-      final res = await _service.downloadModel(
-        onProgress: (prog, _, _) {
-          if (mounted) setState(() => _progress = prog);
+      await _tf.prefetch(
+        onProgress: (done, total) {
+          if (mounted && total > 0) {
+            setState(() => _progress = (done / total).clamp(0.0, 1.0));
+          }
         },
       );
       if (!mounted) return;
-      setState(() {
-        _downloading = false;
-        _ready = res != null;
-      });
+      setState(() => _downloading = false);
+      await _refresh();
     } catch (_) {
       if (!mounted) return;
       setState(() => _downloading = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تعذّر تحميل نموذج التسميع. تحقّق من الاتصال بالإنترنت.')),
+        const SnackBar(
+          content: Text('تعذّر تحميل نموذج TajweedFormer V4. تحقّق من الاتصال بالإنترنت.'),
+        ),
       );
     }
   }
 
   Future<void> _confirmDelete() async {
+    final mb = (_sizeBytes / (1024 * 1024)).toStringAsFixed(1);
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => Directionality(
@@ -725,82 +748,138 @@ class _ReciteModelSettingsRowState extends State<_ReciteModelSettingsRow> {
         child: AlertDialog(
           backgroundColor: p.bgSurface,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: Text('حذف نموذج التسميع؟', style: AtlasTypography.cardTitle(p.textPrimary).copyWith(fontSize: 17)),
+          title: Text(
+            'حذف نموذج TajweedFormer V4؟',
+            style: AtlasTypography.cardTitle(p.textPrimary).copyWith(fontSize: 17),
+          ),
           content: Text(
-            'سيتم تحرير 34.4 ميجابايت من مساحة الجهاز. يمكنك إعادة تحميله لاحقًا في أي وقت.',
+            _sizeBytes > 0
+                ? 'سيتم تحرير $mb ميجابايت من مساحة الجهاز. يمكنك إعادة تحميله لاحقًا في أي وقت.'
+                : 'سيتم حذف ملفات النموذج الصوتي من الجهاز. يمكنك إعادة تحميله لاحقًا في أي وقت.',
             style: AtlasTypography.body(p.textSecondary, size: 13),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('إلغاء', style: TextStyle(color: p.textMuted))),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text('إلغاء', style: TextStyle(color: p.textMuted)),
+            ),
             FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('حذف')),
           ],
         ),
       ),
     );
     if (ok != true) return;
-    await _service.deleteModel();
+    await _tf.removeModels();
     await _refresh();
   }
 
   @override
   void dispose() {
-    _service.cancelDownload();
+    if (_downloading) {
+      _tf.cancelDownload();
+    }
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final iconColor = _ready ? p.success : p.brandPrimary;
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-      leading: Container(
-        width: 34,
-        height: 34,
-        decoration: BoxDecoration(
-          color: iconColor.withValues(alpha: p.isDark ? 0.16 : 0.12),
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Icon(_ready ? Icons.mic_rounded : Icons.mic_none_rounded, size: 18, color: iconColor),
-      ),
-      title: Text(
-        'نموذج التسميع الذكي (34.4 م.ب)',
-        style: AtlasTypography.body(p.textPrimary, size: 13.5, weight: FontWeight.w700),
-      ),
-      subtitle: _downloading
-          ? Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: ClipRRect(
-                borderRadius: AtlasRadii.pillBorder,
-                child: LinearProgressIndicator(
-                  value: _progress,
-                  minHeight: 5,
-                  backgroundColor: p.bgElevated,
-                  valueColor: AlwaysStoppedAnimation(p.brandAccent),
+    final mbLabel = _sizeBytes > 0
+        ? ' (${(_sizeBytes / (1024 * 1024)).toStringAsFixed(1)} م.ب)'
+        : '';
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+          leading: Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: iconColor.withValues(alpha: p.isDark ? 0.16 : 0.12),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(
+              _ready ? Icons.mic_rounded : Icons.mic_none_rounded,
+              size: 18,
+              color: iconColor,
+            ),
+          ),
+          title: Text(
+            'نموذج التسميع (TajweedFormer V4)$mbLabel',
+            style: AtlasTypography.body(p.textPrimary, size: 13.5, weight: FontWeight.w700),
+          ),
+          subtitle: _downloading
+              ? Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: ClipRRect(
+                    borderRadius: AtlasRadii.pillBorder,
+                    child: LinearProgressIndicator(
+                      value: _progress > 0 ? _progress : null,
+                      minHeight: 5,
+                      backgroundColor: p.bgElevated,
+                      valueColor: AlwaysStoppedAnimation(p.brandAccent),
+                    ),
+                  ),
+                )
+              : Text(
+                  _loading
+                      ? 'جارٍ التحقّق...'
+                      : (!_tf.hasKey
+                          ? 'مفتاح TajweedFormer غير مهيّأ في هذا البناء'
+                          : (_ready
+                              ? 'محمّل داخل الجهاز • يعمل بدون إنترنت'
+                              : 'غير محمّل • مخصّص لرواية حفص (~56 م.ب)')),
+                  style: AtlasTypography.caption(p.textMuted),
                 ),
+          trailing: !_tf.hasKey
+              ? null
+              : (_downloading
+                  ? TextButton(
+                      onPressed: () => _tf.cancelDownload(),
+                      child: const Text(
+                        'إلغاء',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                      ),
+                    )
+                  : Text(
+                      _ready ? 'حذف' : 'تحميل',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: _ready ? p.error : p.brandPrimary,
+                      ),
+                    )),
+          onTap: (!_tf.hasKey || _loading || _downloading)
+              ? null
+              : (_ready ? _confirmDelete : _download),
+        ),
+        if (_tf.hasKey) ...[
+          Divider(height: 1, indent: 60, color: p.borderSubtle),
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
+            leading: Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: p.brandAccent.withValues(alpha: p.isDark ? 0.14 : 0.10),
+                borderRadius: BorderRadius.circular(10),
               ),
-            )
-          : Text(
-              _loading
-                  ? 'جارٍ التحقّق...'
-                  : (_ready
-                      ? 'محمّل وجاهز بدون إنترنت • لا يغادر صوتك جهازك'
-                      : 'غير محمّل • يُحمّل مرّة واحدة للتسميع بدون إنترنت'),
+              child: Icon(Icons.volunteer_activism_outlined, size: 17, color: p.brandAccent),
+            ),
+            title: Text(
+              'إعدادات مشاركة التلاوات',
+              style: AtlasTypography.body(p.textPrimary, size: 13.5, weight: FontWeight.w600),
+            ),
+            subtitle: Text(
+              'تحكّم في خيار المساهمة الاختيارية في تطوير المحرّك',
               style: AtlasTypography.caption(p.textMuted),
             ),
-      trailing: _downloading
-          ? TextButton(
-              onPressed: () => _service.cancelDownload(),
-              child: const Text('إلغاء', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
-            )
-          : Text(
-              _ready ? 'حذف' : 'تحميل',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w800,
-                color: _ready ? p.error : p.brandPrimary,
-              ),
-            ),
-      onTap: (_loading || _downloading) ? null : (_ready ? _confirmDelete : _download),
+            trailing: Icon(Icons.chevron_left_rounded, color: p.textMuted, size: 20),
+            onTap: () => _tf.openSharingSettings(),
+          ),
+        ],
+      ],
     );
   }
 }

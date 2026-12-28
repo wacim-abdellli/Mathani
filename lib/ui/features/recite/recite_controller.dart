@@ -1,0 +1,1976 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
+import 'package:quranlab_tajweedformer/quranlab_tajweedformer.dart';
+
+import '../../../data/services/tajweed_former_service.dart';
+import '../../../domain/models/quran_models.dart';
+import '../../../domain/use_cases/fsrs_and_recall.dart';
+import '../../../domain/use_cases/tajweed_phoneme_formatter.dart';
+import '../../core/widgets/quran_motif_icon.dart';
+import '../app_shell/view_models/app_view_model.dart';
+import 'recite_models.dart';
+
+/// Stateful controller & explicit FSM for the redesigned Tasmee'a experience.
+///
+/// Key guarantees:
+/// - **Zero snap-back races:** In [ReciteFlow.smooth] mode, evaluation never
+///   aborts an in-progress next ayah. In [ReciteFlow.pauseOnNote] mode,
+///   evaluation finishes *before* advancing.
+/// - **Own-voice replay:** Keeps a bounded in-memory ring of WAV clips for the
+///   last 15 ayahs (zero disk writes; cleared on dispose).
+/// - **Warsh / Qalun honesty (`CD-02`):** Offers an instant zero-download
+///   Self-Recite mode instead of forcing a 56 MB Hafs model download.
+/// - **Full edge-case coverage:** Ta'awwudh on any starting ayah, mid-ayah
+///   breath tolerance, clean restart slicing, `wasl` boundary suppression,
+///   `TajweedBackendChanged` / `TajweedInterrupted` / `TajweedResumed` handling,
+///   settled-only hidden reveal, tiered 3-step hints, and 1-tap false-positive
+///   dismissal.
+class ReciteController extends ChangeNotifier {
+  ReciteController({
+    required this.vm,
+    int? initialBranchIndex,
+    SurahTreeSpec? specOverride,
+    List<CanonicalVerse>? versesOverride,
+  })  : _currentSpec = specOverride ?? vm.activeSurah,
+        _allVerses = versesOverride ?? vm.verses {
+    final branches = _currentSpec.branches;
+    if (initialBranchIndex != null &&
+        initialBranchIndex >= 0 &&
+        initialBranchIndex < branches.length) {
+      _scopeKind = ReciteScopeKind.branch;
+      _selectedBranchIdx = initialBranchIndex;
+    } else if (_allVerses.length > 15 && branches.isNotEmpty) {
+      _scopeKind = ReciteScopeKind.branch;
+      _selectedBranchIdx = 0;
+    } else {
+      _scopeKind = ReciteScopeKind.fullSurah;
+      _selectedBranchIdx = null;
+    }
+    _effectiveRiwaya = vm.riwaya;
+  }
+
+  final AppViewModel vm;
+  final TajweedFormerService _tf = TajweedFormerService.instance;
+  final ContinuousPcmMic _mic = ContinuousPcmMic();
+  final PcmTakeBuffer _takeBuf = PcmTakeBuffer(maxSeconds: 120);
+  final AudioPlayer _replayPlayer = AudioPlayer();
+  final List<Int16List> _handoffQueue = [];
+
+  /// In-memory ring of recent WAV clips keyed by verse number (max 15 ayahs).
+  final LinkedHashMap<int, Uint8List> _wavCache = LinkedHashMap<int, Uint8List>();
+  static const int _maxCachedWavs = 15;
+
+  StreamSubscription<TajweedChunk>? _chunkSub;
+  StreamSubscription<TajweedEvent>? _eventSub;
+  StreamSubscription<void>? _replayCompleteSub;
+  TajweedSession? _currentSession;
+  TajweedPlaceFollower? _placeFollower;
+  Timer? _stuckHintTimer;
+  Timer? _midAyahHelpTimer;
+  Timer? _autoPauseTimer;
+  Timer? _autoRetryTimer;
+
+  // ---- Publicly readable state ----
+  SurahTreeSpec _currentSpec;
+  List<CanonicalVerse> _allVerses;
+  late QuranRiwaya _effectiveRiwaya;
+  bool _selfReciteMode = false;
+
+  late ReciteScopeKind _scopeKind;
+  int? _selectedBranchIdx;
+  int _customStartVerse = 1;
+  int _customEndVerse = 1;
+  List<int> _retryNotedVerses = const [];
+
+  ReciteStage _stage = ReciteStage.loadingModel;
+  String? _errorMsg;
+  int _dlDone = 0;
+  int _dlTotal = 0;
+  bool _switchingSurah = false;
+
+  // Preferences (default: ultra-fast calibrated check, red blocking + auto-retry!)
+  ReciteMode _mode = ReciteMode.memorization;
+  ReciteFlow _flow = ReciteFlow.pauseOnNote;
+  ReciteRhythm _rhythm = ReciteRhythm.fast;
+  ReciteHidePolicy _hidePolicy = ReciteHidePolicy.revealSettled;
+  String _tajweedPreset = 'strict';
+  bool _optInQalqalah = false;
+  bool _autoRetryOnNote = true;
+  bool _autoRetryActive = false;
+  bool _showLiveMirror = true;
+  bool _showTajweedGuide = false;
+  bool _showRawPhonetics = false;
+  bool _showDiagnostics = false;
+  String? _diagJson;
+  final Map<int, List<TajweedRuleGuideItem>> _tajweedGuideCache = {};
+
+  // Live session state
+  bool _isListening = false;
+  bool _isPaused = false;
+  bool _isUsingSampleClip = false;
+  bool _isEvaluating = false;
+  bool _isSpeaking = false;
+  bool _isOpening = false;
+  bool _pausedOnNote = false;
+  bool _suggestHintGlow = false;
+  bool _showMidAyahRescue = false;
+  bool _replayingOwnVoice = false;
+  int? _replayingVerse;
+  double _micLevel = 0.0;
+  String? _snackNotice;
+
+  int _takeEpoch = 0;
+  bool _sawSpeechInTake = false;
+  bool _isFirstAyahOfTake = true;
+  int _lastSpeechEndMs = 0;
+  int? _openingEndMs;
+  int? _restartStartMs;
+
+  // Live Arabic phonetic output (tucked behind optional toggle for clean UI)
+  String _settledArabic = '';
+  String _tailArabic = '';
+  String _lastHeardArabic = '';
+  String? _calmHintAr;
+  String _backendName = 'cpu';
+
+  // Live tracking cursors (0-based display word indices)
+  int _liveSettledRevealCount = 0;
+  int _liveCursorDisplayIdx = 0;
+  PlaceTrackResult? _lastPlace;
+  List<TajweedToken> _lastTokens = const [];
+
+  // Progress & results
+  int _activeIdx = 0;
+  bool _showResults = false;
+  bool _sessionSaved = false;
+  int? _savedNextReviewDays;
+  final Map<int, AyahTakeResult> _resultsByVerse = {};
+  final Map<int, int> _hintWordCountByVerse = {};
+  final Map<int, bool> _hintCueShownByVerse = {};
+  final Map<int, Set<int>> _peekedFlagWordsByVerse = {};
+  final Map<int, List<String>> _displayWordsCache = {};
+  bool _disposed = false;
+
+  // ---- Getters ----
+  SurahTreeSpec get currentSpec => _currentSpec;
+  List<CanonicalVerse> get allVerses => _allVerses;
+  QuranRiwaya get effectiveRiwaya => _effectiveRiwaya;
+  bool get isHafs => _effectiveRiwaya == QuranRiwaya.hafs;
+  bool get isSelfReciteMode => _selfReciteMode;
+  bool get canJudge =>
+      isHafs &&
+      !_selfReciteMode &&
+      _mode != ReciteMode.free &&
+      _tf.isCalibrationReady &&
+      _tf.isReferenceReady;
+
+  /// Human-readable reason when live calibrated judgement cannot run, or
+  /// `null` when judgement is active (or intentionally off in Free / Self-Recite).
+  String? get judgeUnavailableReasonAr {
+    if (_selfReciteMode || !isHafs || _mode == ReciteMode.free || canJudge) {
+      return null;
+    }
+    if (!_tf.isReferenceReady) {
+      return 'حزمة مرجع الآيات غير محمّلة بعد — الفحص الآلي متوقّف مؤقتًا. اتصل بالإنترنت واضغط «تحميل المرجع».';
+    }
+    return 'بيانات المعايرة غير متوفّرة لهذا البناء — يعرض التطبيق ما سُمع فقط دون فحص.';
+  }
+
+  ReciteScopeKind get scopeKind => _scopeKind;
+  int? get selectedBranchIdx => _selectedBranchIdx;
+  int get customStartVerse => _customStartVerse;
+  int get customEndVerse => _customEndVerse;
+
+  ReciteStage get stage => _stage;
+  String? get errorMsg => _errorMsg;
+  int get dlDone => _dlDone;
+  int get dlTotal => _dlTotal;
+  bool get switchingSurah => _switchingSurah;
+
+  ReciteMode get mode => _mode;
+  ReciteFlow get flow => _flow;
+  ReciteRhythm get rhythm => _rhythm;
+  ReciteHidePolicy get hidePolicy => _hidePolicy;
+  String get tajweedPreset => _tajweedPreset;
+  bool get optInQalqalah => _optInQalqalah;
+  bool get autoRetryOnNote => _autoRetryOnNote;
+  bool get autoRetryActive => _autoRetryActive;
+  bool get showLiveMirror => _showLiveMirror;
+  bool get showTajweedGuide => _showTajweedGuide;
+  bool get showRawPhonetics => _showRawPhonetics;
+  bool get showDiagnostics => _showDiagnostics;
+  String? get diagJson => _diagJson;
+
+  List<TajweedRuleGuideItem> tajweedGuideFor(int verseNumber) =>
+      _tajweedGuideCache[verseNumber] ?? const [];
+
+  TajweedScorecard get sessionScorecard => TajweedScorecard.fromResults(_resultsByVerse.values);
+
+  bool get isListening => _isListening;
+  bool get isPaused => _isPaused;
+  bool get isUsingSampleClip => _isUsingSampleClip;
+  bool get isEvaluating => _isEvaluating;
+  bool get isSpeaking => _isSpeaking;
+  bool get isOpening => _isOpening;
+  bool get pausedOnNote => _pausedOnNote;
+  bool get suggestHintGlow => _suggestHintGlow;
+  bool get showMidAyahRescue => _showMidAyahRescue;
+  bool get replayingOwnVoice => _replayingOwnVoice;
+  int? get replayingVerse => _replayingVerse;
+  double get micLevel => _micLevel;
+
+  String get settledArabic => _settledArabic;
+  String get tailArabic => _tailArabic;
+  String get lastHeardArabic => _lastHeardArabic;
+  String? get calmHintAr => _calmHintAr;
+  String get backendName => _backendName;
+
+  int get liveSettledRevealCount => _liveSettledRevealCount;
+  int get liveCursorDisplayIdx => _liveCursorDisplayIdx;
+  int get activeIdx => _activeIdx;
+  bool get showResults => _showResults;
+  int? get savedNextReviewDays => _savedNextReviewDays;
+
+  String? takeSnackNotice() {
+    final msg = _snackNotice;
+    _snackNotice = null;
+    return msg;
+  }
+
+  List<CanonicalVerse> get activeVerses {
+    switch (_scopeKind) {
+      case ReciteScopeKind.branch:
+        final idx = _selectedBranchIdx;
+        if (idx != null && idx >= 0 && idx < _currentSpec.branches.length) {
+          final br = _currentSpec.branches[idx];
+          final range = _effectiveRiwaya == QuranRiwaya.hafs ? br.hafsRange : br.warshRange;
+          return _allVerses
+              .where((v) => v.verseNumber >= range.$1 && v.verseNumber <= range.$2)
+              .toList();
+        }
+        return _allVerses;
+      case ReciteScopeKind.customRange:
+        return _allVerses
+            .where((v) => v.verseNumber >= _customStartVerse && v.verseNumber <= _customEndVerse)
+            .toList();
+      case ReciteScopeKind.retryNoted:
+        final set = _retryNotedVerses.toSet();
+        return _allVerses.where((v) => set.contains(v.verseNumber)).toList();
+      case ReciteScopeKind.fullSurah:
+        return _allVerses;
+    }
+  }
+
+  CanonicalVerse? get activeVerse {
+    final list = activeVerses;
+    if (list.isEmpty) return null;
+    return list[_activeIdx.clamp(0, list.length - 1)];
+  }
+
+  AyahTakeResult? resultFor(int verseNumber) => _resultsByVerse[verseNumber];
+
+  int hintWordCountFor(int verseNumber) => _hintWordCountByVerse[verseNumber] ?? 0;
+
+  bool isCueShownFor(int verseNumber) => _hintCueShownByVerse[verseNumber] ?? false;
+
+  Set<int> peekedFlagWordsFor(int verseNumber) =>
+      _peekedFlagWordsByVerse[verseNumber] ?? const {};
+
+  Uint8List? wavFor(int verseNumber) =>
+      _resultsByVerse[verseNumber]?.wavBytes ?? _wavCache[verseNumber];
+
+  List<String> displayWordsFor(CanonicalVerse verse) {
+    return _displayWordsCache.putIfAbsent(
+      verse.verseNumber,
+      () => TajweedPhonemeFormatter.splitDisplayWords(verse.textUthmani),
+    );
+  }
+
+  String? activeThematicCue() {
+    final v = activeVerse;
+    if (v == null) return null;
+    return thematicCueForAyah(
+      spec: _currentSpec,
+      verseNumber: v.verseNumber,
+      isWarsh: _effectiveRiwaya != QuranRiwaya.hafs,
+    );
+  }
+
+  int get completedCount => _resultsByVerse.values
+      .where((r) =>
+          r.state == AyahState.passed ||
+          (r.state == AyahState.heardOnly && _mode == ReciteMode.free) ||
+          r.state == AyahState.selfChecked ||
+          r.dismissed)
+      .length;
+
+  int get activeNotedCount => _resultsByVerse.values.where((r) => r.isActiveNote).length;
+
+  List<int> get activeNotedVerseNumbers {
+    final out = <int>[];
+    for (final v in activeVerses) {
+      if (_resultsByVerse[v.verseNumber]?.isActiveNote == true) {
+        out.add(v.verseNumber);
+      }
+    }
+    return out;
+  }
+
+  bool get isSessionFinished {
+    final list = activeVerses;
+    if (list.isEmpty) return false;
+    for (final v in list) {
+      if (!_resultsByVerse.containsKey(v.verseNumber)) return false;
+      final st = _resultsByVerse[v.verseNumber]!.state;
+      if (st == AyahState.checking || st == AyahState.incomplete) return false;
+    }
+    return true;
+  }
+
+  /// True when the active ayah is paused waiting for the learner's decision.
+  bool get isHoldingActiveAyah {
+    if (_flow != ReciteFlow.pauseOnNote && !_pausedOnNote) return false;
+    final v = activeVerse;
+    if (v == null) return false;
+    final res = _resultsByVerse[v.verseNumber];
+    return res != null && (res.isActiveNote || res.state == AyahState.incomplete);
+  }
+
+  void _safeNotify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  void _showNotice(String msg) {
+    _snackNotice = msg;
+    _safeNotify();
+  }
+
+  // ---- Initialization ----
+
+  Future<void> init() async {
+    if (_allVerses.isNotEmpty) {
+      _customStartVerse = _allVerses.first.verseNumber;
+      _customEndVerse = _allVerses.last.verseNumber;
+    }
+    // Never silently download 56 MB Hafs model for Warsh/Qalun users (`CD-02`).
+    if (!isHafs) {
+      _stage = ReciteStage.riwayaChoice;
+      _safeNotify();
+      return;
+    }
+    await loadHafsEngine();
+  }
+
+  /// Chooses instant zero-download Self-Recite mode for Warsh / Qalun.
+  void enterSelfReciteMode() {
+    _selfReciteMode = true;
+    _stage = ReciteStage.ready;
+    _calmHintAr = 'اقرأ الآية ثم قيّم تلاوتك بهدوء أو استمع للقارئ.';
+    _safeNotify();
+  }
+
+  /// Explicitly switches this session to Hafs (with zero silent fallback) and
+  /// loads TajweedFormer V4.
+  Future<void> switchSessionToHafs() async {
+    _switchingSurah = true;
+    _safeNotify();
+    try {
+      final hafsVerses = await vm.loadCanonicalSurahForRiwayaReadOnly(
+        _currentSpec.surahNumber,
+        QuranRiwaya.hafs,
+      );
+      if (hafsVerses.isNotEmpty) {
+        _effectiveRiwaya = QuranRiwaya.hafs;
+        _selfReciteMode = false;
+        _allVerses = hafsVerses;
+        _displayWordsCache.clear();
+        _customStartVerse = hafsVerses.first.verseNumber;
+        _customEndVerse = hafsVerses.last.verseNumber;
+      }
+    } catch (_) {
+      _showNotice('تعذّر تحميل نص حفص الآن.');
+    } finally {
+      _switchingSurah = false;
+    }
+    await loadHafsEngine();
+  }
+
+  Future<void> loadHafsEngine() async {
+    _stage = ReciteStage.loadingModel;
+    _errorMsg = null;
+    _dlDone = 0;
+    _dlTotal = 0;
+    _safeNotify();
+    try {
+      await _tf.ensureModel(onProgress: (done, total) {
+        _dlDone = done;
+        _dlTotal = total;
+        _safeNotify();
+      });
+      await _rebuildPlaceFollower();
+      unawaited(_tf.warmUpEngineWorker());
+      unawaited(_loadTajweedGuideForActive());
+      _stage = ReciteStage.ready;
+      _safeNotify();
+      if (_showDiagnostics) {
+        unawaited(refreshDiagnostics());
+      }
+    } on TajweedError catch (e) {
+      _stage = ReciteStage.error;
+      _errorMsg = _friendlyError(e);
+      _safeNotify();
+    } catch (e) {
+      _stage = ReciteStage.error;
+      _errorMsg = 'تعذّر تجهيز محرّك التسميع.\n$e';
+      _safeNotify();
+    }
+  }
+
+  Future<void> retryDownloadReference() async {
+    final ok = await _tf.ensureReferenceDownloaded();
+    if (ok) {
+      await _rebuildPlaceFollower();
+      _showNotice('تم تحميل مرجع الآيات وتفعيل الفحص الآلي.');
+    } else {
+      _showNotice('تعذّر تحميل مرجع الآيات. تحقّق من الاتصال بالإنترنت وأعد المحاولة.');
+    }
+    _safeNotify();
+  }
+
+  Future<void> _rebuildPlaceFollower() async {
+    if (!isHafs || _selfReciteMode || _tf.model?.reference == null) {
+      _placeFollower = null;
+      return;
+    }
+    final list = activeVerses;
+    _placeFollower = await _tf.buildPlaceFollower(
+      surahNumber: _currentSpec.surahNumber,
+      verses: [
+        for (final v in list)
+          (verseNumber: v.verseNumber, displayWordCount: displayWordsFor(v).length),
+      ],
+    );
+  }
+
+  // ---- Preferences ----
+
+  void setMode(ReciteMode next) {
+    if (_mode == next) return;
+    _mode = next;
+    _safeNotify();
+  }
+
+  void setFlow(ReciteFlow next) {
+    if (_flow == next) return;
+    _flow = next;
+    if (next == ReciteFlow.smooth) _pausedOnNote = false;
+    _safeNotify();
+  }
+
+  void setRhythm(ReciteRhythm next) {
+    if (_rhythm == next) return;
+    _rhythm = next;
+    _safeNotify();
+  }
+
+  void setHidePolicy(ReciteHidePolicy next) {
+    if (_hidePolicy == next) return;
+    _hidePolicy = next;
+    _safeNotify();
+  }
+
+  void setTajweedPreset(String preset) {
+    _tajweedPreset = preset;
+    _safeNotify();
+  }
+
+  void setOptInQalqalah(bool enabled) {
+    _optInQalqalah = enabled;
+    _safeNotify();
+  }
+
+  void setAutoRetryOnNote(bool enabled) {
+    _autoRetryOnNote = enabled;
+    if (!enabled) cancelAutoRetry();
+    _safeNotify();
+  }
+
+  void setShowLiveMirror(bool enabled) {
+    _showLiveMirror = enabled;
+    _safeNotify();
+  }
+
+  void setShowTajweedGuide(bool enabled) {
+    _showTajweedGuide = enabled;
+    if (enabled) unawaited(_loadTajweedGuideForActive());
+    _safeNotify();
+  }
+
+  void cancelAutoRetry() {
+    if (_autoRetryTimer != null || _autoRetryActive) {
+      _autoRetryTimer?.cancel();
+      _autoRetryTimer = null;
+      _autoRetryActive = false;
+      _safeNotify();
+    }
+  }
+
+  Future<void> _loadTajweedGuideForActive() async {
+    final v = activeVerse;
+    if (v == null || !isHafs || _selfReciteMode || !_tf.isReferenceReady) return;
+    if (_tajweedGuideCache.containsKey(v.verseNumber)) return;
+    final rw = await _tf.referenceWords(_currentSpec.surahNumber, v.verseNumber);
+    if (rw == null || rw.isEmpty || _disposed) return;
+    _tajweedGuideCache[v.verseNumber] = buildAyahTajweedGuide(rw);
+    if (_showTajweedGuide) _safeNotify();
+  }
+
+  void setShowRawPhonetics(bool show) {
+    _showRawPhonetics = show;
+    _safeNotify();
+  }
+
+  void toggleDiagnostics() {
+    _showDiagnostics = !_showDiagnostics;
+    if (_showDiagnostics) unawaited(refreshDiagnostics());
+    _safeNotify();
+  }
+
+  Future<void> refreshDiagnostics() async {
+    final d = await _tf.diagnose();
+    if (d != null) {
+      _diagJson = d.json;
+      _safeNotify();
+    }
+  }
+
+  Future<void> openSharingSettings() => _tf.openSharingSettings();
+
+  // ---- Scope & Navigation ----
+
+  Future<void> selectBranch(int? branchIdx) async {
+    await stopAllListening();
+    _scopeKind = branchIdx == null ? ReciteScopeKind.fullSurah : ReciteScopeKind.branch;
+    _selectedBranchIdx = branchIdx;
+    _resetStateFields();
+    await _rebuildPlaceFollower();
+    _safeNotify();
+  }
+
+  Future<void> selectCustomRange(int startVerse, int endVerse) async {
+    await stopAllListening();
+    final lo = startVerse <= endVerse ? startVerse : endVerse;
+    final hi = startVerse <= endVerse ? endVerse : startVerse;
+    _scopeKind = ReciteScopeKind.customRange;
+    _customStartVerse = lo;
+    _customEndVerse = hi;
+    _selectedBranchIdx = null;
+    _resetStateFields();
+    await _rebuildPlaceFollower();
+    _safeNotify();
+  }
+
+  Future<void> retryNotedAyatOnly() async {
+    final noted = activeNotedVerseNumbers;
+    if (noted.isEmpty) return;
+    await stopAllListening();
+    _scopeKind = ReciteScopeKind.retryNoted;
+    _retryNotedVerses = noted;
+    _resetStateFields();
+    await _rebuildPlaceFollower();
+    _safeNotify();
+  }
+
+  Future<void> switchSurah(SurahCatalogEntry entry) async {
+    await stopAllListening();
+    _switchingSurah = true;
+    _safeNotify();
+    try {
+      final results = await Future.wait([
+        vm.loadCanonicalSurahForRiwayaReadOnly(entry.surahNumber, _effectiveRiwaya),
+        vm.loadSurahTreeReadOnly(entry.surahNumber),
+      ]);
+      final loadedVerses = results[0] as List<CanonicalVerse>;
+      final loadedSpec = results[1] as SurahTreeSpec?;
+      if (loadedVerses.isEmpty) return;
+
+      final fallbackSpec = SurahTreeSpec(
+        surahNumber: entry.surahNumber,
+        nameAr: entry.nameAr,
+        subtitleAr: '',
+        centralThemeAr: entry.nameAr,
+        hafsCount: entry.hafsCount,
+        warshCount: entry.warshCount,
+        branches: [
+          TreeBranch(
+            branchId: 's${entry.surahNumber}_all',
+            titleAr: entry.nameAr,
+            hintAr: '',
+            colorKey: ThematicColorKey.deepGold,
+            headerCue: AyahCueKind.emphasisCheck,
+            hafsRange: (1, entry.hafsCount),
+            warshRange: (1, entry.warshCount),
+            blocks: const [],
+          ),
+        ],
+      );
+      _displayWordsCache.clear();
+      _tajweedGuideCache.clear();
+      _currentSpec = loadedSpec ?? fallbackSpec;
+      _allVerses = loadedVerses;
+      _customStartVerse = loadedVerses.first.verseNumber;
+      _customEndVerse = loadedVerses.last.verseNumber;
+      if (loadedVerses.length > 15 && _currentSpec.branches.isNotEmpty) {
+        _scopeKind = ReciteScopeKind.branch;
+        _selectedBranchIdx = 0;
+      } else {
+        _scopeKind = ReciteScopeKind.fullSurah;
+        _selectedBranchIdx = null;
+      }
+      _resetStateFields();
+      await _rebuildPlaceFollower();
+    } finally {
+      _switchingSurah = false;
+      _safeNotify();
+    }
+  }
+
+  void selectAyahIndex(int idx) {
+    final list = activeVerses;
+    if (list.isEmpty || _isListening || _isEvaluating) return;
+    if (isHoldingActiveAyah && idx > _activeIdx) return;
+    cancelAutoRetry();
+    _activeIdx = idx.clamp(0, list.length - 1);
+    _pausedOnNote = false;
+    _calmHintAr = null;
+    if (_showTajweedGuide) unawaited(_loadTajweedGuideForActive());
+    _safeNotify();
+  }
+
+  void resetSession() {
+    unawaited(stopAllListening());
+    _resetStateFields();
+    _safeNotify();
+  }
+
+  void _resetStateFields() {
+    _activeIdx = 0;
+    _resultsByVerse.clear();
+    _hintWordCountByVerse.clear();
+    _hintCueShownByVerse.clear();
+    _peekedFlagWordsByVerse.clear();
+    _wavCache.clear();
+    _settledArabic = '';
+    _tailArabic = '';
+    _lastHeardArabic = '';
+    _calmHintAr = null;
+    _liveSettledRevealCount = 0;
+    _liveCursorDisplayIdx = 0;
+    _lastPlace = null;
+    _pausedOnNote = false;
+    _isPaused = false;
+    _suggestHintGlow = false;
+    _showMidAyahRescue = false;
+    _showResults = false;
+    _sessionSaved = false;
+    _savedNextReviewDays = null;
+    _isFirstAyahOfTake = true;
+    _cancelTimers();
+  }
+
+  void openSummary() {
+    _showResults = true;
+    unawaited(_persistCompletionIfNeeded());
+    _safeNotify();
+  }
+
+  // ---- Tiered 3-Step Hint ----
+
+  void triggerTieredHint() {
+    final v = activeVerse;
+    if (v == null) return;
+    cancelAutoRetry();
+    HapticFeedback.selectionClick();
+    _suggestHintGlow = false;
+    _showMidAyahRescue = false;
+    _resetStuckTimer();
+    final res = _resultsByVerse[v.verseNumber];
+    if (res != null && res.isActiveNote) {
+      _peekedFlagWordsByVerse[v.verseNumber] = res.flaggedDisplayWordIndices;
+      _safeNotify();
+      return;
+    }
+    final dispLen = displayWordsFor(v).length;
+    final prev = _hintWordCountByVerse[v.verseNumber] ?? 0;
+    // Step 1: reveal 1 word -> Step 2 (if user taps again near halfway or once cue available): show V12 thematic cue.
+    if (prev == 1 && !(_hintCueShownByVerse[v.verseNumber] ?? false) && activeThematicCue() != null) {
+      _hintCueShownByVerse[v.verseNumber] = true;
+    } else {
+      _hintWordCountByVerse[v.verseNumber] = (prev + 1).clamp(0, dispLen);
+    }
+    _safeNotify();
+  }
+
+  // ---- Word Inspector Actions (Replay Own Voice / Qari / Dismiss / Retry) ----
+
+  Future<void> playOwnVoice(int verseNumber) async {
+    cancelAutoRetry();
+    final wav = wavFor(verseNumber);
+    if (wav == null || wav.isEmpty) {
+      _showNotice('لا يوجد تسجيل متاح لهذه الآية بعد.');
+      return;
+    }
+    if (vm.playingVerse != null) {
+      await vm.stopAudio();
+    }
+    if (_replayingOwnVoice && _replayingVerse == verseNumber) {
+      await stopOwnVoiceReplay();
+      return;
+    }
+    await stopOwnVoiceReplay();
+    try {
+      _replayingOwnVoice = true;
+      _replayingVerse = verseNumber;
+      _safeNotify();
+      _replayCompleteSub = _replayPlayer.onPlayerComplete.listen((_) {
+        _replayingOwnVoice = false;
+        _replayingVerse = null;
+        _safeNotify();
+      });
+      await _replayPlayer.play(BytesSource(wav, mimeType: 'audio/wav'));
+    } catch (_) {
+      _replayingOwnVoice = false;
+      _replayingVerse = null;
+      _showNotice('تعذّر تشغيل تسجيلك على هذا الجهاز.');
+    }
+  }
+
+  Future<void> stopOwnVoiceReplay() async {
+    await _replayCompleteSub?.cancel();
+    _replayCompleteSub = null;
+    try {
+      await _replayPlayer.stop();
+    } catch (_) {}
+    if (_replayingOwnVoice || _replayingVerse != null) {
+      _replayingOwnVoice = false;
+      _replayingVerse = null;
+      _safeNotify();
+    }
+  }
+
+  bool isQariPlayingVerse(int verseNumber) =>
+      vm.playingVerse == verseNumber &&
+      (vm.playingSurahNameAr == null || vm.playingSurahNameAr == _currentSpec.nameAr);
+
+  Future<void> stopQariAudio() => vm.stopAudio();
+
+  Future<void> playQariForAyah(int verseNumber) async {
+    cancelAutoRetry();
+    await stopOwnVoiceReplay();
+    if (_isListening) await stopAllListening();
+    if (isQariPlayingVerse(verseNumber)) {
+      await vm.stopAudio();
+      return;
+    }
+    final entry = vm.surahCatalog.firstWhere(
+      (s) => s.surahNumber == _currentSpec.surahNumber,
+      orElse: () => SurahCatalogEntry(
+        surahNumber: _currentSpec.surahNumber,
+        nameAr: _currentSpec.nameAr,
+        nameEn: '',
+        revelationPlace: 'makki',
+        hafsCount: _currentSpec.hafsCount,
+        warshCount: _currentSpec.warshCount,
+        juzStart: 1,
+        pageStart: 1,
+      ),
+    );
+    await vm.playCatalogVerse(entry, verseNumber);
+  }
+
+  /// Dismisses all false-positive notes on [verseNumber] (`✓ تلاوتي صحيحة`).
+  void dismissAyahNote(int verseNumber) {
+    cancelAutoRetry();
+    final res = _resultsByVerse[verseNumber];
+    if (res == null) return;
+    HapticFeedback.selectionClick();
+    _resultsByVerse[verseNumber] = res.copyWith(dismissed: true);
+    if (activeVerse?.verseNumber == verseNumber && _pausedOnNote) {
+      _pausedOnNote = false;
+      final list = activeVerses;
+      if (_activeIdx + 1 < list.length) _activeIdx++;
+    }
+    if (isSessionFinished) {
+      unawaited(_persistCompletionIfNeeded());
+    }
+    _safeNotify();
+  }
+
+  /// Dismisses a single flagged word inside [verseNumber].
+  void dismissWordFlag(int verseNumber, int displayWordIdx) {
+    final res = _resultsByVerse[verseNumber];
+    if (res == null) return;
+    HapticFeedback.selectionClick();
+    final remaining = res.flags.where((f) => f.displayWordIndex != displayWordIdx).toList();
+    if (remaining.isEmpty) {
+      dismissAyahNote(verseNumber);
+    } else {
+      _resultsByVerse[verseNumber] = res.copyWith(flags: remaining);
+      _safeNotify();
+    }
+  }
+
+  /// Skips the paused ayah calmly without trapping the learner.
+  void skipPausedAyah() {
+    _pausedOnNote = false;
+    final list = activeVerses;
+    if (_activeIdx + 1 < list.length) {
+      _activeIdx++;
+    } else if (isSessionFinished) {
+      openSummary();
+    }
+    _safeNotify();
+  }
+
+  /// Retries one specific ayah cleanly (clears previous note, keeps other progress).
+  Future<void> retrySingleAyah(int verseNumber) async {
+    cancelAutoRetry();
+    await stopOwnVoiceReplay();
+    final list = activeVerses;
+    final idx = list.indexWhere((v) => v.verseNumber == verseNumber);
+    if (idx < 0) return;
+    _activeIdx = idx;
+    _resultsByVerse.remove(verseNumber);
+    _peekedFlagWordsByVerse.remove(verseNumber);
+    _pausedOnNote = false;
+    _showResults = false;
+    _safeNotify();
+    if (!_selfReciteMode) {
+      await startListening();
+    }
+  }
+
+  // ---- Self-Recite Rating (Warsh / Qalun zero-download mode) ----
+
+  void recordSelfReciteAyah({required bool confident}) {
+    final v = activeVerse;
+    if (v == null) return;
+    HapticFeedback.selectionClick();
+    _resultsByVerse[v.verseNumber] = AyahTakeResult(
+      state: confident ? AyahState.selfChecked : AyahState.noted,
+      heardArabic: '',
+      flags: confident
+          ? const []
+          : [
+              const AyahFlagInfo(
+                phoneticWordIndex: 0,
+                displayWordIndex: 0,
+                siteClass: 'self_review',
+                labelAr: 'تحتاج مراجعة',
+                isWordLevel: true,
+              ),
+            ],
+      checkedSites: 1,
+      wordCount: displayWordsFor(v).length,
+    );
+    final list = activeVerses;
+    if (_activeIdx + 1 < list.length) {
+      _activeIdx++;
+    } else {
+      openSummary();
+    }
+    _safeNotify();
+  }
+
+  // ---- App Lifecycle ----
+
+  void handleLifecycleState(AppLifecycleState state) {
+    if ((state == AppLifecycleState.paused || state == AppLifecycleState.detached) &&
+        (_isListening || _isEvaluating)) {
+      _isPaused = true;
+      unawaited(stopAllListening(keepPausedBanner: true));
+    }
+  }
+
+  // ---- Audio Session & Mic Control ----
+
+  Future<void> toggleListen() async {
+    if (_isEvaluating) return;
+    if (_isListening) {
+      await finishCurrentAyahManually();
+      return;
+    }
+    if (_pausedOnNote && activeVerse != null) {
+      await retrySingleAyah(activeVerse!.verseNumber);
+      return;
+    }
+    await startListening();
+  }
+
+  Future<void> startListening() async {
+    if (_isEvaluating || _selfReciteMode) return;
+    await stopOwnVoiceReplay();
+    if (vm.playingVerse != null) {
+      await vm.stopAudio();
+    }
+    final verse = activeVerse;
+    if (verse == null) return;
+
+    final hasPerm = await _mic.hasPermission();
+    if (!hasPerm) {
+      _showNotice('يرجى السماح بصلاحية الميكروفون من إعدادات الهاتف لاستخدام التسميع.');
+      return;
+    }
+
+    HapticFeedback.mediumImpact();
+    _handoffQueue.clear();
+    _takeBuf.clear();
+    _pausedOnNote = false;
+    _isPaused = false;
+    _isListening = true;
+    _isUsingSampleClip = false;
+    _isSpeaking = false;
+    _isOpening = false;
+    _suggestHintGlow = false;
+    _showMidAyahRescue = false;
+    _settledArabic = '';
+    _tailArabic = '';
+    _calmHintAr = null;
+    _liveSettledRevealCount = 0;
+    _liveCursorDisplayIdx = 0;
+    _lastPlace = null;
+    _isFirstAyahOfTake = true;
+    _resetStuckTimer();
+    _safeNotify();
+
+    try {
+      await _openFreshPushSession();
+      await _mic.start(
+        onSamples: _onMicSamples,
+        onLevel: (lvl) {
+          if ((lvl - _micLevel).abs() >= 0.04) {
+            _micLevel = lvl;
+            _safeNotify();
+          }
+        },
+        onError: (err) {
+          debugPrint('Recite mic error: $err');
+          unawaited(stopAllListening());
+          _showNotice('توقّف الميكروفون بشكل مفاجئ. اضغط «ابدأ التسميع» للمتابعة.');
+        },
+      );
+    } on TajweedError catch (e) {
+      await stopAllListening();
+      _showNotice(_friendlyError(e));
+    } catch (e) {
+      await stopAllListening();
+      _showNotice('تعذّر تشغيل الميكروفون: $e');
+    }
+  }
+
+  Future<void> runSampleClip() async {
+    final m = _tf.model;
+    if (m == null || m.sampleClips.isEmpty || _isListening || _isEvaluating) return;
+    final clip = m.sampleClips.first;
+    final epoch = ++_takeEpoch;
+    _isListening = true;
+    _isUsingSampleClip = true;
+    _isSpeaking = true;
+    _settledArabic = '';
+    _tailArabic = '';
+    _calmHintAr = null;
+    _liveSettledRevealCount = 0;
+    _liveCursorDisplayIdx = 0;
+    _lastPlace = null;
+    _safeNotify();
+    try {
+      final session = await _tf.startSampleClip(clip);
+      if (_disposed || epoch != _takeEpoch) {
+        unawaited(session.cancel().catchError((Object _) {}));
+        return;
+      }
+      _currentSession = session;
+      _attachSessionStreams(session, epoch);
+    } catch (e) {
+      _isListening = false;
+      _isUsingSampleClip = false;
+      _isSpeaking = false;
+      _showNotice('تعذّر تشغيل العينة: $e');
+    }
+  }
+
+  void _onMicSamples(Int16List samples) {
+    if (!_isListening || _isUsingSampleClip) return;
+    if (_isEvaluating) {
+      _handoffQueue.add(samples);
+      while (_handoffQueue.length > 200) {
+        _handoffQueue.removeAt(0);
+      }
+      return;
+    }
+    _takeBuf.add(samples);
+    final s = _currentSession;
+    if (s != null) {
+      unawaited(s.pushInt16(samples).catchError((Object _) {}));
+    }
+  }
+
+  Future<void> _openFreshPushSession({List<Int16List>? seedSamples}) async {
+    final epoch = ++_takeEpoch;
+    _sawSpeechInTake = false;
+    _lastSpeechEndMs = 0;
+    _openingEndMs = null;
+    _restartStartMs = null;
+    _isOpening = false;
+    _lastPlace = null;
+    _lastTokens = const [];
+
+    await _chunkSub?.cancel();
+    await _eventSub?.cancel();
+    _chunkSub = null;
+    _eventSub = null;
+
+    final session = await _tf.startPushSession();
+    if (_disposed || epoch != _takeEpoch) {
+      unawaited(session.cancel().catchError((Object _) {}));
+      return;
+    }
+    _currentSession = session;
+    _attachSessionStreams(session, epoch);
+
+    if (seedSamples != null && seedSamples.isNotEmpty) {
+      for (final chunk in seedSamples) {
+        if (chunk.isEmpty) continue;
+        _takeBuf.add(chunk);
+        unawaited(session.pushInt16(chunk).catchError((Object _) {}));
+      }
+    }
+  }
+
+  void _attachSessionStreams(TajweedSession session, int epoch) {
+    unawaited(_chunkSub?.cancel());
+    unawaited(_eventSub?.cancel());
+
+    _chunkSub = session.chunks.listen((chunk) {
+      if (_disposed || epoch != _takeEpoch || _isEvaluating) return;
+      _handleChunk(chunk, epoch);
+    });
+
+    _eventSub = session.events.listen((ev) {
+      if (_disposed || epoch != _takeEpoch) return;
+      if (ev is TajweedSpeechStarted) {
+        _sawSpeechInTake = true;
+        _isSpeaking = true;
+        _cancelStuckTimer();
+        _safeNotify();
+      } else if (ev is TajweedSpeechEnded) {
+        _isSpeaking = false;
+        _resetStuckTimer();
+        _safeNotify();
+      } else if (ev is TajweedInterrupted) {
+        _isPaused = true;
+        _calmHintAr = 'انقطع الصوت مؤقتًا — سيتم حفظ تقدّمك.';
+        _safeNotify();
+      } else if (ev is TajweedResumed) {
+        _isPaused = false;
+        _calmHintAr = null;
+        _safeNotify();
+      } else if (ev is TajweedBackendChanged) {
+        _backendName = ev.backend.name;
+        _safeNotify();
+      } else if (ev is TajweedEnded) {
+        if (ev.reason == TajweedEndReason.error && ev.error != null) {
+          unawaited(stopAllListening());
+          _showNotice(_friendlyError(ev.error!));
+        } else if (!_isEvaluating) {
+          if (_mic.isRunning && !_isUsingSampleClip) {
+            unawaited(_recoverUnexpectedSessionEnd(epoch));
+          } else {
+            unawaited(finishCurrentAyahManually());
+          }
+        }
+      }
+    });
+  }
+
+  void _handleChunk(TajweedChunk chunk, int epoch) {
+    final decoded = chunk.decoded;
+    if (chunk.speech) {
+      _sawSpeechInTake = true;
+      _lastSpeechEndMs = chunk.endMs;
+      _cancelStuckTimer();
+      if (_showMidAyahRescue) _showMidAyahRescue = false;
+    }
+    _lastTokens = decoded.tokens;
+
+    final verse = activeVerse;
+    var nextSettledReveal = _liveSettledRevealCount;
+    var nextCursor = _liveCursorDisplayIdx;
+    var nextCalmHint = _calmHintAr;
+    var nextOpening = _isOpening;
+    PlaceTrackResult? place;
+
+    if (verse != null && _placeFollower != null) {
+      final dispWords = displayWordsFor(verse);
+      final phCount = _placeFollower!
+          .ayahs[_activeIdx.clamp(0, _placeFollower!.ayahs.length - 1)]
+          .wordCount;
+
+      place = _placeFollower!.trackTokens(
+        activeAyahIdx: _activeIdx,
+        tokens: decoded.tokens,
+        settledCount: decoded.settled,
+        allowTaawudh: _isFirstAyahOfTake,
+      );
+      _lastPlace = place;
+
+      if (place.openingEndTokenIdx != null &&
+          place.openingEndTokenIdx! < decoded.tokens.length) {
+        _openingEndMs = decoded.tokens[place.openingEndTokenIdx!].firstMs;
+      }
+      if (place.restartTokenIdx != null &&
+          place.restartTokenIdx! < decoded.tokens.length) {
+        _restartStartMs = decoded.tokens[place.restartTokenIdx!].firstMs;
+      }
+
+      switch (place.status) {
+        case PlaceStatus.opening:
+          nextOpening = true;
+          nextCalmHint = 'استمع إلى الاستعاذة/البسملة — واصل إلى الآية ${formatNum(verse.verseNumber)}';
+          nextSettledReveal = 0;
+          nextCursor = 0;
+          break;
+        case PlaceStatus.inAyah:
+          nextOpening = false;
+          nextCalmHint = place.restartTokenIdx != null
+              ? 'رصدتُ إعادة نظيفة من بداية الآية — واصل بهدوء.'
+              : null;
+          // Use **settled** count only in hidden mode so unstable tail never spoils!
+          final mappedSettled = place.settledFollowedWordCount == 0
+              ? 0
+              : (place.reachedEnd && decoded.settled >= decoded.tokens.length - 1
+                  ? dispWords.length
+                  : TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
+                        place.settledFollowedWordCount - 1,
+                        phCount,
+                        dispWords.length,
+                      ) +
+                      1);
+          if (mappedSettled > nextSettledReveal) {
+            nextSettledReveal = mappedSettled;
+          }
+          nextCursor = TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
+            place.currentWordIdx,
+            phCount,
+            dispWords.length,
+          );
+          break;
+        case PlaceStatus.noise:
+          nextCalmHint = 'لم ألتقط تلاوة واضحة — اقترب قليلًا من الميكروفون.';
+          break;
+        case PlaceStatus.readyForNextAyah:
+          nextOpening = false;
+          nextSettledReveal = dispWords.length;
+          nextCursor = dispWords.isEmpty ? 0 : dispWords.length - 1;
+          break;
+        case PlaceStatus.jumpedAhead:
+          nextOpening = false;
+          break;
+        case PlaceStatus.earlierAyah:
+          nextCalmHint = 'تقرأ آية سابقة (ربط جميل) — أكمل إلى الآية ${formatNum(verse.verseNumber)}';
+          break;
+        case PlaceStatus.waiting:
+          break;
+      }
+    }
+
+    // Format live Arabic stream (always neutral while speaking — zero live flags!).
+    final liveFormatted = TajweedPhonemeFormatter.formatTokens(
+      decoded.tokens,
+      settledCount: decoded.settled,
+      wordBarTokenId: _tf.model?.tokens.wordBar ?? TajweedPhonemeFormatter.wordBarId,
+      wordBreakTokenIndices: place?.wordBreakTokenIndices ?? const {},
+    );
+    if (liveFormatted.full.isNotEmpty) {
+      _lastHeardArabic = liveFormatted.full;
+    }
+    if (_showRawPhonetics || _showLiveMirror) {
+      _settledArabic = liveFormatted.settled;
+      _tailArabic = liveFormatted.tail;
+    }
+
+    _isOpening = nextOpening;
+    _isSpeaking = chunk.speech;
+    _backendName = chunk.backend.name;
+    _liveSettledRevealCount = nextSettledReveal;
+    _liveCursorDisplayIdx = nextCursor;
+    _calmHintAr = nextCalmHint;
+    _safeNotify();
+
+    if (_isUsingSampleClip || place == null) return;
+
+    // 1. Calm jump detection (only when multi-word jump confirmed).
+    if (place.status == PlaceStatus.jumpedAhead && place.nextAyahIdx != null) {
+      final jumpedVerse = activeVerses[place.nextAyahIdx!].verseNumber;
+      unawaited(_handleJumpedAyah(jumpedVerse, epoch));
+      return;
+    }
+
+    // 2. Continuous `wasl` into next ayah: slice cleanly & keep mic hot!
+    if (place.status == PlaceStatus.readyForNextAyah &&
+        place.splitTokenIdx != null &&
+        place.splitTokenIdx! < decoded.tokens.length) {
+      final splitMs = decoded.tokens[place.splitTokenIdx!].firstMs;
+      unawaited(_commitAyahTake(
+        epoch: epoch,
+        waslSplitMs: splitMs,
+        continueHandsFree: true,
+        isManualStop: false,
+      ));
+      return;
+    }
+
+    // 3. Natural post-ayah pause (respects learner's chosen rhythm!).
+    //    Also commit if the learner recited most of the ayah (>= 70%) or any
+    //    single-word ayah and then stopped speaking cleanly for >= 1.2s — so a
+    //    dropped final vowel/letter NEVER traps a normal user on the same ayah!
+    final pauseTarget = _rhythm.postAyahSilenceMs;
+    if (pauseTarget != null && _sawSpeechInTake && !chunk.speech) {
+      final silenceMs = chunk.endMs - _lastSpeechEndMs;
+      final phCount = _placeFollower != null && _activeIdx < _placeFollower!.ayahs.length
+          ? _placeFollower!.ayahs[_activeIdx].wordCount
+          : 0;
+      final coveredMost = phCount > 0 &&
+          (phCount <= 2
+              ? place.followedWordCount >= phCount
+              : place.followedWordCount >= (phCount * 0.70).ceil());
+      final readyByEnd = place.reachedEnd && silenceMs >= pauseTarget;
+      final readyByPause = coveredMost && silenceMs >= (pauseTarget < 1100 ? 1100 : pauseTarget);
+      if (readyByEnd || readyByPause) {
+        unawaited(_commitAyahTake(
+          epoch: epoch,
+          waslSplitMs: null,
+          continueHandsFree: true,
+          isManualStop: false,
+        ));
+      }
+    }
+  }
+
+  /// Manual "إنهاء الآية / التالي" commit while keeping hands-free flow smooth.
+  Future<void> finishCurrentAyahManually({bool continueHandsFree = false}) async {
+    if (_isEvaluating) return;
+    final place = _lastPlace;
+    int? waslSplitMs;
+    if (place != null &&
+        place.status == PlaceStatus.readyForNextAyah &&
+        place.splitTokenIdx != null &&
+        place.splitTokenIdx! < _lastTokens.length) {
+      waslSplitMs = _lastTokens[place.splitTokenIdx!].firstMs;
+    }
+    await _commitAyahTake(
+      epoch: _takeEpoch,
+      waslSplitMs: waslSplitMs,
+      continueHandsFree: continueHandsFree,
+      isManualStop: !continueHandsFree,
+    );
+  }
+
+  Future<void> _handleJumpedAyah(int jumpedVerseNum, int epoch) async {
+    if (_isEvaluating || epoch != _takeEpoch) return;
+    final verse = activeVerse;
+    if (verse == null) return;
+
+    _isEvaluating = true;
+    _takeEpoch++;
+    final oldSession = _currentSession;
+    _currentSession = null;
+    await _chunkSub?.cancel();
+    await _eventSub?.cancel();
+    _chunkSub = null;
+    _eventSub = null;
+    await oldSession?.cancel().catchError((Object _) {});
+    _handoffQueue.clear();
+    _takeBuf.clear();
+
+    HapticFeedback.selectionClick();
+    final heardSnippet = _lastHeardArabic.trim();
+    _settledArabic = '';
+    _tailArabic = '';
+    _liveSettledRevealCount = 0;
+    _liveCursorDisplayIdx = 0;
+    _calmHintAr = heardSnippet.isNotEmpty
+        ? 'انتقلت للآية ${formatNum(jumpedVerseNum)} • سمعتُ: «$heardSnippet» — تذكّر الآية ${formatNum(verse.verseNumber)}.'
+        : 'انتقلت إلى الآية ${formatNum(jumpedVerseNum)} — تذكّر الآية ${formatNum(verse.verseNumber)} (يمكنك الضغط على «تلميح»).';
+    _suggestHintGlow = true;
+    _showMidAyahRescue = true;
+    _isEvaluating = false;
+    _safeNotify();
+
+    if (_mic.isRunning) {
+      await _openFreshPushSession();
+    }
+  }
+
+  Future<void> _recoverUnexpectedSessionEnd(int epoch) async {
+    if (_isEvaluating || epoch != _takeEpoch || !_mic.isRunning) return;
+    _isEvaluating = true;
+    _takeEpoch++;
+    final ended = _currentSession;
+    _currentSession = null;
+    await _chunkSub?.cancel();
+    await _eventSub?.cancel();
+    _chunkSub = null;
+    _eventSub = null;
+    await ended?.cancel().catchError((Object _) {});
+    _handoffQueue.clear();
+    _takeBuf.clear();
+    try {
+      await _openFreshPushSession();
+      _isEvaluating = false;
+      _calmHintAr = 'الميكروفون ما زال مفتوحًا — واصل الآية الحالية.';
+      _safeNotify();
+    } catch (_) {
+      _finishStopped(calmHint: 'توقّف الاستماع. اضغط «ابدأ التسميع» للمتابعة.');
+    }
+  }
+
+  Future<void> _commitAyahTake({
+    required int epoch,
+    required int? waslSplitMs,
+    required bool continueHandsFree,
+    required bool isManualStop,
+  }) async {
+    if (_isEvaluating || epoch != _takeEpoch) return;
+    final verse = activeVerse;
+    if (verse == null) return;
+
+    _isEvaluating = true;
+    _takeEpoch++;
+    _cancelTimers();
+    final activeSession = _currentSession;
+    _currentSession = null;
+    final prevPlace = _lastPlace;
+    final wasWasl = waslSplitMs != null;
+
+    // Choose exact start of the clean ayah audio (after Ta'awwudh/Basmalah or
+    // after a clean restart from word 0).
+    var startMs = 0;
+    if (_restartStartMs != null && _restartStartMs! > 150) {
+      startMs = (_restartStartMs! - 60).clamp(0, _takeBuf.totalMs);
+    } else if (_openingEndMs != null && _openingEndMs! > 150) {
+      startMs = (_openingEndMs! - 60).clamp(0, _takeBuf.totalMs);
+    }
+
+    // Snapshot pure single-ayah PCM slice (for own-voice WAV replay AND sliced eval).
+    Int16List? evalSlicePcm;
+    Int16List? replayPcm;
+    Int16List? nextCarryPcm;
+    if (!_isUsingSampleClip) {
+      if (wasWasl) {
+        final endMs = (waslSplitMs + 40).clamp(startMs, _takeBuf.totalMs);
+        evalSlicePcm = _takeBuf.sliceMs(startMs: startMs, endMs: endMs);
+        replayPcm = evalSlicePcm;
+        final carryStartMs = (waslSplitMs - 60).clamp(0, _takeBuf.totalMs);
+        nextCarryPcm = _takeBuf.sliceMs(startMs: carryStartMs);
+      } else {
+        replayPcm = _takeBuf.sliceMs(startMs: startMs);
+        if (startMs > 0) {
+          evalSlicePcm = replayPcm;
+        }
+      }
+    }
+
+    await _chunkSub?.cancel();
+    await _eventSub?.cancel();
+    _chunkSub = null;
+    _eventSub = null;
+
+    // If the user explicitly clicked "Done / Next" (`continueHandsFree == true`)
+    // OR finished reciting an ayah in hands-free mode, keep the mic hot so the
+    // session seamlessly continues to the next ayah when correct.
+    final keepMicHot = continueHandsFree && !_isUsingSampleClip;
+    if (!keepMicHot) {
+      await _mic.stop();
+      _isListening = false;
+      _micLevel = 0.0;
+    }
+    _isSpeaking = false;
+    _safeNotify();
+
+    try {
+      // Pure silence or opening-only / dominant noise: handle gracefully.
+      if (!_isUsingSampleClip &&
+          !_sawSpeechInTake &&
+          (prevPlace == null || prevPlace.status == PlaceStatus.waiting)) {
+        await activeSession?.cancel().catchError((Object _) {});
+        if (keepMicHot && _mic.isRunning) {
+          _takeBuf.clear();
+          _isEvaluating = false;
+          await _openFreshPushSession();
+          _safeNotify();
+          return;
+        }
+        _finishStopped(calmHint: 'لم ألتقط صوتًا — اضغط «ابدأ التسميع» وتكلّم بوضوح.');
+        return;
+      }
+
+      if (!_isUsingSampleClip &&
+          prevPlace != null &&
+          (prevPlace.status == PlaceStatus.noise || prevPlace.status == PlaceStatus.opening)) {
+        await activeSession?.cancel().catchError((Object _) {});
+        final hint = prevPlace.status == PlaceStatus.opening
+            ? 'استقبلت الاستعاذة/البسملة — تفضّل الآن بقراءة الآية ${formatNum(verse.verseNumber)}.'
+            : 'لم ألتقط تلاوة واضحة — أعد المحاولة بالقرب من الميكروفون.';
+        if (_mic.isRunning) {
+          _handoffQueue.clear();
+          _takeBuf.clear();
+          _settledArabic = '';
+          _tailArabic = '';
+          _calmHintAr = hint;
+          _isEvaluating = false;
+          _isFirstAyahOfTake = prevPlace.status == PlaceStatus.noise;
+          await _openFreshPushSession();
+          _safeNotify();
+          return;
+        }
+        _finishStopped(calmHint: hint);
+        return;
+      }
+
+      // Partial take stopped manually genuinely early (< 50% of a multi-word ayah):
+      // save WAV + heard text without bogus deletion flags. When a user recited
+      // >= 50% of the ayah (or any short <= 3-word ayah) and tapped stop/next,
+      // evaluate what they said normally so they are never stuck!
+      final totalDispWords = displayWordsFor(verse).length;
+      final phTotal = _placeFollower != null && _activeIdx < _placeFollower!.ayahs.length
+          ? _placeFollower!.ayahs[_activeIdx].wordCount
+          : totalDispWords;
+      final isEarlyPartial = prevPlace != null &&
+          prevPlace.status == PlaceStatus.inAyah &&
+          !prevPlace.reachedEnd &&
+          totalDispWords >= 4 &&
+          prevPlace.followedWordCount < (phTotal * 0.5).ceil();
+      if (!_isUsingSampleClip && isManualStop && !wasWasl && isEarlyPartial) {
+        await activeSession?.cancel().catchError((Object _) {});
+        if (replayPcm != null && replayPcm.length >= TajweedFormerService.pcmSampleRate ~/ 4) {
+          final wav = await Isolate.run(() => encodePcm16ToWav(replayPcm!));
+          _cacheWav(verse.verseNumber, wav);
+        }
+        final dispLen = totalDispWords;
+        final stoppedWord = TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
+              prevPlace.currentWordIdx,
+              phTotal,
+              dispLen,
+            ) +
+            1;
+        final heardPart = _lastHeardArabic.trim();
+        _finishStopped(
+          calmHint: heardPart.isNotEmpty
+              ? 'توقّفت عند الكلمة ${formatNum(stoppedWord)} من ${formatNum(dispLen)} • سمعتُ: «$heardPart»'
+              : 'توقّفت عند الكلمة ${formatNum(stoppedWord)} من ${formatNum(dispLen)} — اضغط «ابدأ التسميع» لإكمال الآية.',
+        );
+        return;
+      }
+
+      // ---- Obtain whole-take heads FIRST (single native session constraint!) ----
+      // NEVER call `_openFreshPushSession()` before `activeSession.finish()` or
+      // `evaluateSlicedPcm()` completes, because opening a new session cancels
+      // the active native session!
+      TajweedHeads? heads;
+      TajweedSession? reportSession = activeSession;
+      if (evalSlicePcm != null &&
+          evalSlicePcm.length >= TajweedFormerService.pcmSampleRate ~/ 5) {
+        await _tf.cancelSession(activeSession);
+        final sliced = await _tf.evaluateSlicedPcm(pcm16: evalSlicePcm);
+        heads = sliced?.heads;
+        reportSession = sliced?.session;
+      } else if (activeSession != null) {
+        heads = await _tf.finishSession(activeSession);
+      }
+
+      if (_disposed || heads == null) {
+        _finishStopped();
+        return;
+      }
+
+      final decoded = heads.decoded();
+      final finalBreaks = prevPlace?.wordBreakTokenIndices.isNotEmpty == true
+          ? prevPlace!.wordBreakTokenIndices
+          : (_placeFollower
+                  ?.trackTokens(activeAyahIdx: _activeIdx, tokens: decoded.tokens)
+                  .wordBreakTokenIndices ??
+              const <int>{});
+      final formattedHeard = TajweedPhonemeFormatter.formatTokens(
+        decoded.tokens,
+        wordBarTokenId: _tf.model?.tokens.wordBar ?? TajweedPhonemeFormatter.wordBarId,
+        wordBreakTokenIndices: finalBreaks,
+      ).full;
+      final heardArabic = formattedHeard.isNotEmpty ? formattedHeard : _lastHeardArabic;
+      if (heardArabic.isNotEmpty) _lastHeardArabic = heardArabic;
+
+      if (heardArabic.isEmpty && decoded.tokens.isEmpty) {
+        _finishStopped(calmHint: 'لم ألتقط صوتًا — حاول مرة أخرى.');
+        return;
+      }
+
+      // ---- OPTIONAL FLOW: Smooth non-blocking advance ----
+      // Native session is ALREADY closed and `heads` are already in RAM, so
+      // opening the next ayah's session now is 100% safe and never cancels it.
+      final list = activeVerses;
+      final verseIdx = _activeIdx;
+      final hasNextAyah = verseIdx + 1 < list.length;
+      if (keepMicHot && _flow == ReciteFlow.smooth && hasNextAyah && canJudge) {
+        final queued = List<Int16List>.from(_handoffQueue);
+        _handoffQueue.clear();
+        _takeBuf.clear();
+        final seeds = <Int16List>[
+          if (nextCarryPcm != null && nextCarryPcm.isNotEmpty) nextCarryPcm,
+          ...queued,
+        ];
+
+        _isFirstAyahOfTake = false;
+        _settledArabic = '';
+        _tailArabic = '';
+        _lastHeardArabic = '';
+        _liveSettledRevealCount = 0;
+        _liveCursorDisplayIdx = 0;
+        _calmHintAr = null;
+        _showMidAyahRescue = false;
+        _resultsByVerse[verse.verseNumber] = AyahTakeResult(
+          state: AyahState.checking,
+          heardArabic: heardArabic,
+          waslBoundary: wasWasl,
+        );
+        _activeIdx = verseIdx + 1;
+        _isEvaluating = false;
+        _resetStuckTimer();
+        _safeNotify();
+
+        await _openFreshPushSession(seedSamples: seeds);
+
+        // Pure-Dart isolates only (WAV encode + calibrated eval) — zero native session calls!
+        unawaited(_settleResultInBackground(
+          heads: heads,
+          replayPcm: replayPcm,
+          verse: verse,
+          heardArabic: heardArabic,
+          waslBoundary: wasWasl,
+          reportSession: reportSession,
+        ));
+        return;
+      }
+
+      // Encode own-voice WAV off the UI thread (released on dispose, never on disk).
+      Uint8List? wavBytes;
+      if (replayPcm != null && replayPcm.length >= TajweedFormerService.pcmSampleRate ~/ 4) {
+        final wav = await Isolate.run(() => encodePcm16ToWav(replayPcm!));
+        wavBytes = wav;
+        _cacheWav(verse.verseNumber, wav);
+      }
+
+      // ---- DEFAULT FLOW: Pause-on-Note / manual stop / last ayah / free mode ----
+      // Evaluates *before* advancing so errors immediately hold & block the ayah!
+      final takeResult = await _buildCalibratedResult(
+        heads: heads,
+        verse: verse,
+        heardArabic: heardArabic,
+        waslBoundary: wasWasl,
+        wavBytes: wavBytes,
+      );
+
+      if (reportSession != null) {
+        _tf.reportRecitedDeferred(
+          reportSession,
+          surah: _currentSpec.surahNumber,
+          ayahFrom: verse.verseNumber,
+          ayahTo: verse.verseNumber,
+          outcome: canJudge ? _outcomeFor(takeResult) : null,
+        );
+      }
+
+      if (_disposed) return;
+      _resultsByVerse[verse.verseNumber] = takeResult;
+      _isFirstAyahOfTake = false;
+      _settledArabic = '';
+      _tailArabic = '';
+      _liveSettledRevealCount = 0;
+      _liveCursorDisplayIdx = 0;
+      _calmHintAr = null;
+
+      final shouldPauseHere = _flow == ReciteFlow.pauseOnNote && takeResult.isActiveNote;
+      if (shouldPauseHere) {
+        _pausedOnNote = true;
+        HapticFeedback.heavyImpact();
+        await _mic.stop();
+        _handoffQueue.clear();
+        _takeBuf.clear();
+        _isEvaluating = false;
+        _isListening = false;
+        _isUsingSampleClip = false;
+        _micLevel = 0.0;
+        if (_autoRetryOnNote && !_disposed && !_isUsingSampleClip) {
+          _autoRetryTimer?.cancel();
+          _autoRetryActive = true;
+          final targetVerse = verse.verseNumber;
+          _autoRetryTimer = Timer(const Duration(milliseconds: 1500), () {
+            if (_disposed || !_pausedOnNote || _isListening || _isEvaluating) {
+              _autoRetryActive = false;
+              _safeNotify();
+              return;
+            }
+            if (activeVerse?.verseNumber == targetVerse) {
+              _autoRetryActive = false;
+              unawaited(retrySingleAyah(targetVerse));
+            }
+          });
+        }
+        _safeNotify();
+        return;
+      }
+
+      HapticFeedback.selectionClick();
+      if (hasNextAyah) {
+        _activeIdx = verseIdx + 1;
+        if (_showTajweedGuide) unawaited(_loadTajweedGuideForActive());
+      } else {
+        await _mic.stop();
+        _handoffQueue.clear();
+        _takeBuf.clear();
+        _isEvaluating = false;
+        _isListening = false;
+        _isUsingSampleClip = false;
+        _micLevel = 0.0;
+        openSummary();
+        return;
+      }
+
+      if (keepMicHot || (_mic.isRunning && !_isUsingSampleClip)) {
+        final queued = List<Int16List>.from(_handoffQueue);
+        _handoffQueue.clear();
+        _takeBuf.clear();
+        final seeds = <Int16List>[
+          if (nextCarryPcm != null && nextCarryPcm.isNotEmpty) nextCarryPcm,
+          ...queued,
+        ];
+        _isEvaluating = false;
+        _resetStuckTimer();
+        await _openFreshPushSession(seedSamples: seeds);
+        _safeNotify();
+      } else {
+        _finishStopped();
+      }
+    } on TajweedError catch (e) {
+      _finishStopped();
+      _showNotice(_friendlyError(e));
+    } catch (e) {
+      _finishStopped();
+      if (!isManualStop || kDebugMode) {
+        _showNotice('تعذّر تحليل التلاوة: $e');
+      }
+    }
+  }
+
+  Future<void> _settleResultInBackground({
+    required TajweedHeads heads,
+    required Int16List? replayPcm,
+    required CanonicalVerse verse,
+    required String heardArabic,
+    required bool waslBoundary,
+    required TajweedSession? reportSession,
+  }) async {
+    Uint8List? wavBytes;
+    try {
+      if (replayPcm != null && replayPcm.length >= TajweedFormerService.pcmSampleRate ~/ 4) {
+        final wav = await Isolate.run(() => encodePcm16ToWav(replayPcm));
+        wavBytes = wav;
+        if (!_disposed) _cacheWav(verse.verseNumber, wav);
+      }
+
+      final res = await _buildCalibratedResult(
+        heads: heads,
+        verse: verse,
+        heardArabic: heardArabic,
+        waslBoundary: waslBoundary,
+        wavBytes: wavBytes,
+      );
+      if (reportSession != null) {
+        _tf.reportRecitedDeferred(
+          reportSession,
+          surah: _currentSpec.surahNumber,
+          ayahFrom: verse.verseNumber,
+          ayahTo: verse.verseNumber,
+          outcome: _outcomeFor(res),
+        );
+      }
+      if (_disposed) return;
+      if (_resultsByVerse[verse.verseNumber]?.state != AyahState.checking) return;
+      _resultsByVerse[verse.verseNumber] = res;
+      if (isSessionFinished) {
+        unawaited(_persistCompletionIfNeeded());
+      }
+      _safeNotify();
+    } catch (e) {
+      debugPrint('Background eval failed for ${verse.verseNumber}: $e');
+      if (_disposed) return;
+      if (_resultsByVerse[verse.verseNumber]?.state == AyahState.checking) {
+        _resultsByVerse[verse.verseNumber] = AyahTakeResult(
+          state: AyahState.heardOnly,
+          heardArabic: heardArabic,
+          wavBytes: wavBytes,
+        );
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<AyahTakeResult> _buildCalibratedResult({
+    required TajweedHeads heads,
+    required CanonicalVerse verse,
+    required String heardArabic,
+    required bool waslBoundary,
+    required Uint8List? wavBytes,
+  }) async {
+    if (!canJudge) {
+      return AyahTakeResult(
+        state: AyahState.heardOnly,
+        heardArabic: heardArabic,
+        wavBytes: wavBytes,
+      );
+    }
+
+    final preset = _tajweedPreset;
+    final optIn = <String>{
+      if (_mode == ReciteMode.tajweed && _optInQalqalah) 'qalqalah',
+    };
+
+    final isMemMode = _mode == ReciteMode.memorization;
+    final eval = await _tf.evaluateAyahTake(
+      heads: heads,
+      surah: _currentSpec.surahNumber,
+      ayah: verse.verseNumber,
+      preset: preset,
+      optIn: optIn,
+      // Both Memorization and Tajweed modes run ALL validated `sites` + `word`
+      // readout (`strict` by default). Memorization simply skips Madd/Qalqalah.
+      computeSites: true,
+      computeMadd: !isMemMode,
+      computeAttrs: !isMemMode && _optInQalqalah,
+      computeWordReadout: true,
+    );
+    if (eval == null) {
+      return AyahTakeResult(
+        state: AyahState.heardOnly,
+        heardArabic: heardArabic,
+        wavBytes: wavBytes,
+      );
+    }
+
+    final fullRefWords = await _tf.referenceWords(_currentSpec.surahNumber, verse.verseNumber);
+    final wordIds = eval.pathWord.toSet();
+    final spanCount = wordIds.isEmpty ? 0 : (wordIds.reduce((a, b) => a > b ? a : b) + 1);
+    final phoneticCount =
+        fullRefWords != null && fullRefWords.isNotEmpty ? fullRefWords.length : spanCount;
+    final dispCount = displayWordsFor(verse).length;
+
+    final flags = buildCalibratedAyahFlags(
+      eval: eval,
+      mode: _mode,
+      preset: preset,
+      optInQalqalah: _optInQalqalah,
+      waslBoundary: waslBoundary,
+      phoneticCount: phoneticCount,
+      displayWordCount: dispCount,
+    );
+
+    return AyahTakeResult(
+      state: flags.isEmpty ? AyahState.passed : AyahState.noted,
+      heardArabic: heardArabic,
+      flags: flags,
+      checkedSites: eval.sites.isNotEmpty ? eval.sites.length : eval.words.length,
+      wordCount: phoneticCount,
+      waslBoundary: waslBoundary,
+      wavBytes: wavBytes,
+    );
+  }
+
+  TajweedRecitedOutcome? _outcomeFor(AyahTakeResult res) {
+    if (res.state == AyahState.heardOnly || res.state == AyahState.incomplete) return null;
+    if (res.state == AyahState.passed || res.dismissed) {
+      return const TajweedRecitedOutcome.correct();
+    }
+    if (res.flags.isEmpty) return null;
+    final okId = RegExp(r'^[a-z][a-z0-9_]{0,23}$');
+    final rules = <String>{
+      for (final f in res.flags)
+        if (okId.hasMatch(f.siteClass)) f.siteClass else 'other',
+    }.take(TajweedRecitedOutcome.maxRules).toList();
+    return TajweedRecitedOutcome.incorrect(
+      mistakes: res.flags.length.clamp(1, TajweedRecitedOutcome.maxMistakes),
+      rules: rules,
+    );
+  }
+
+  void _cacheWav(int verseNumber, Uint8List wav) {
+    _wavCache.remove(verseNumber);
+    _wavCache[verseNumber] = wav;
+    while (_wavCache.length > _maxCachedWavs) {
+      _wavCache.remove(_wavCache.keys.first);
+    }
+  }
+
+  void _resetStuckTimer() {
+    _cancelStuckTimer();
+    if (!_isListening) return;
+    // Tier 1 (5s silence): glow the Hint button gently.
+    _stuckHintTimer = Timer(const Duration(seconds: 5), () {
+      if (_isListening && !_isSpeaking) {
+        _suggestHintGlow = true;
+        _calmHintAr ??= 'خذ وقتك — يمكنك الضغط على «تلميح» لكشف الكلمة التالية.';
+        _safeNotify();
+      }
+    });
+    // Tier 2 (12s silence): show mid-ayah rescue chip (Hint / Qari) patiently.
+    _midAyahHelpTimer = Timer(const Duration(seconds: 12), () {
+      if (_isListening && !_isSpeaking) {
+        _showMidAyahRescue = true;
+        _calmHintAr = 'هل توقّفت عند كلمة؟ اضغط «تلميح» أو استمع للقارئ.';
+        _safeNotify();
+      }
+    });
+    // Tier 3 (30s silence): auto-pause gracefully to save battery & mic.
+    _autoPauseTimer = Timer(const Duration(seconds: 30), () {
+      if (_isListening && !_isSpeaking && !_isEvaluating) {
+        _isPaused = true;
+        unawaited(stopAllListening(keepPausedBanner: true));
+        _calmHintAr = 'تم الإيقاف المؤقت لهدوء الميكروفون — اضغط «متابعة التسميع» عندما تكون جاهزًا.';
+        _safeNotify();
+      }
+    });
+  }
+
+  void _cancelStuckTimer() {
+    _stuckHintTimer?.cancel();
+    _stuckHintTimer = null;
+    _midAyahHelpTimer?.cancel();
+    _midAyahHelpTimer = null;
+    _autoPauseTimer?.cancel();
+    _autoPauseTimer = null;
+  }
+
+  void _cancelTimers() {
+    _cancelStuckTimer();
+    _autoRetryTimer?.cancel();
+    _autoRetryTimer = null;
+    _autoRetryActive = false;
+  }
+
+  void _finishStopped({String? calmHint}) {
+    unawaited(_mic.stop());
+    _handoffQueue.clear();
+    _takeBuf.clear();
+    _cancelTimers();
+    _isEvaluating = false;
+    _isListening = false;
+    _isUsingSampleClip = false;
+    _isSpeaking = false;
+    _micLevel = 0.0;
+    _settledArabic = '';
+    _tailArabic = '';
+    _liveSettledRevealCount = 0;
+    _liveCursorDisplayIdx = 0;
+    if (calmHint != null) _calmHintAr = calmHint;
+    _safeNotify();
+  }
+
+  Future<void> stopAllListening({bool keepPausedBanner = false}) async {
+    _takeEpoch++;
+    _cancelTimers();
+    await _chunkSub?.cancel();
+    await _eventSub?.cancel();
+    _chunkSub = null;
+    _eventSub = null;
+    final s = _currentSession;
+    _currentSession = null;
+    await _mic.stop();
+    await s?.cancel().catchError((Object _) {});
+    await _tf.cancelActiveSession();
+    _handoffQueue.clear();
+    _takeBuf.clear();
+    _isListening = false;
+    _isUsingSampleClip = false;
+    _isSpeaking = false;
+    _isEvaluating = false;
+    _micLevel = 0.0;
+    _settledArabic = '';
+    _tailArabic = '';
+    _liveSettledRevealCount = 0;
+    _liveCursorDisplayIdx = 0;
+    if (!keepPausedBanner) _isPaused = false;
+    _safeNotify();
+  }
+
+  Future<void> _persistCompletionIfNeeded() async {
+    if (_sessionSaved) return;
+    if (!_selfReciteMode && !canJudge) return;
+    _sessionSaved = true;
+    final brIdx = _scopeKind == ReciteScopeKind.branch ? _selectedBranchIdx : null;
+    final brId = (brIdx != null && brIdx >= 0 && brIdx < _currentSpec.branches.length)
+        ? _currentSpec.branches[brIdx].branchId
+        : null;
+    final scores = <int, ({int correct, int total})>{};
+    for (final v in activeVerses) {
+      final res = _resultsByVerse[v.verseNumber];
+      if (res == null || res.checkedSites == 0) continue;
+      final effectiveFlags = res.dismissed ? 0 : res.flags.length;
+      final ok = (res.checkedSites - effectiveFlags).clamp(0, res.checkedSites);
+      scores[v.verseNumber] = (correct: ok, total: res.checkedSites);
+    }
+    if (scores.isEmpty) return;
+    final days = await vm.recordReciteSession(
+      spec: _currentSpec,
+      branchId: brId,
+      verseScores: scores,
+      hintCount: _hintWordCountByVerse.values.fold<int>(0, (a, b) => a + b) +
+          _peekedFlagWordsByVerse.length,
+    );
+    _savedNextReviewDays = days;
+    _safeNotify();
+  }
+
+  String _friendlyError(TajweedError e) => switch (e.code) {
+        TajweedErrorCode.needsConnection => e.cause?.needs == TajweedErrorCause.needsModel
+            ? 'يحتاج التحميل الأول للنموذج الصوتي إلى الاتصال بالإنترنت. اتصل ثم أعد المحاولة.'
+            : 'يحتاج المحرّك إلى الاتصال بالإنترنت للتحقّق ثم يعود للعمل بدون إنترنت.',
+        TajweedErrorCode.downloadFailed => 'تعذّر تحميل النموذج الآن. أعد المحاولة لاحقًا.',
+        TajweedErrorCode.microphoneDenied =>
+          'يرجى السماح بصلاحية الميكروفون من إعدادات الهاتف لاستخدام التسميع.',
+        TajweedErrorCode.microphoneUnavailable => 'الميكروفون غير متاح حاليًا على هذا الجهاز.',
+        TajweedErrorCode.storageFull => 'المساحة غير كافية على الجهاز لتحميل النموذج الصوتي.',
+        TajweedErrorCode.invalidKey || TajweedErrorCode.serverRejected =>
+          'مفتاح التسميع مرفوض حاليًا (${e.code}). تحقّق من إعدادات التطبيق.',
+        _ => e.message,
+      };
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _takeEpoch++;
+    _cancelTimers();
+    unawaited(_chunkSub?.cancel());
+    unawaited(_eventSub?.cancel());
+    unawaited(_replayCompleteSub?.cancel());
+    unawaited(_replayPlayer.dispose());
+    unawaited(_mic.dispose());
+    unawaited(_tf.cancelActiveSession());
+    _wavCache.clear();
+    super.dispose();
+  }
+}

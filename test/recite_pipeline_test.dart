@@ -1,0 +1,441 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:ayah_atlas/domain/use_cases/tajweed_feedback_engine.dart';
+import 'package:ayah_atlas/domain/use_cases/tajweed_phoneme_formatter.dart';
+import 'package:ayah_atlas/ui/features/recite/recite_models.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:quranlab_tajweedformer/quranlab_tajweedformer.dart';
+
+Map<String, EngineHeadMatrix> _decodeHeads(Map<String, dynamic> rawHeads) {
+  final out = <String, EngineHeadMatrix>{};
+  for (final entry in rawHeads.entries) {
+    final m = entry.value as Map<String, dynamic>;
+    final bytes = base64Decode(m['float32le_base64'] as String);
+    final floats = Float32List.view(
+      bytes.buffer,
+      bytes.offsetInBytes,
+      bytes.lengthInBytes ~/ 4,
+    );
+    out[entry.key] = EngineHeadMatrix(
+      frames: m['frames'] as int,
+      classes: m['classes'] as int,
+      values: floats,
+    );
+  }
+  return out;
+}
+
+/// Builds a normalized CTC log-probability matrix over 38 tokens emitting
+/// [emitted] cleanly with blank padding between frames.
+EngineHeadMatrix _syntheticCtcHead(List<int> emitted, {int classes = 38}) {
+  // 2 blank frames at start/end, 2 frames per emitted unit + 1 blank separator.
+  final frameTokens = <int>[0, 0];
+  for (final tok in emitted) {
+    frameTokens.add(tok);
+    frameTokens.add(tok);
+    frameTokens.add(0);
+  }
+  frameTokens.add(0);
+
+  final frames = frameTokens.length;
+  final vals = Float32List(frames * classes);
+  const double peakLogP = -0.05; // ~95% probability on emitted token
+  final double otherProb = (1.0 - math.exp(peakLogP)) / (classes - 1);
+  final double otherLogP = math.log(otherProb);
+
+  for (var t = 0; t < frames; t++) {
+    final row = t * classes;
+    final target = frameTokens[t];
+    for (var c = 0; c < classes; c++) {
+      vals[row + c] = c == target ? peakLogP : otherLogP;
+    }
+  }
+  return EngineHeadMatrix(frames: frames, classes: classes, values: vals);
+}
+
+TajweedToken _tok(int id, [int ms = 0]) => TajweedToken(
+      id: id,
+      name: '',
+      firstMs: ms,
+      peakMs: ms,
+      lastMs: ms + 40,
+      confidence: 0.99,
+    );
+
+void main() {
+  late String baseCalJson;
+  late List<Map<String, dynamic>> vectorCases;
+  late Map<String, Map<String, EngineHeadMatrix>> headsByCaseId;
+
+  setUpAll(() {
+    final file = File('test/fixtures/engine_vectors_v4.json');
+    expect(file.existsSync(), isTrue);
+    final root = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+    baseCalJson = root['calibration'] as String;
+    vectorCases = (root['cases'] as List).cast<Map<String, dynamic>>();
+    headsByCaseId = <String, Map<String, EngineHeadMatrix>>{};
+    for (final c in vectorCases) {
+      if (c['heads'] is Map<String, dynamic>) {
+        headsByCaseId[c['id'] as String] = _decodeHeads(c['heads'] as Map<String, dynamic>);
+      }
+    }
+  });
+
+  group('Calibrated Memorization pipeline (real v4.0 vectors)', () {
+    test('flags official planted mistake clip Husary_112001_vsub2 in strict memorization mode', () {
+      final planted = vectorCases.firstWhere((c) => c['id'] == 'c16_l64/Husary_112001_vsub2');
+      final heads = headsByCaseId[planted['id'] as String]!;
+      final inp = planted['input'] as Map<String, dynamic>;
+      final units = (inp['units'] as List).cast<int>();
+      final words = (inp['words'] as List).cast<int>();
+      final phoneticCount = words.toSet().length;
+
+      final eval = TajweedFeedbackEngine.evaluate(
+        input: EngineInput(units: units, words: words),
+        heads: heads,
+        calibrationJson: baseCalJson,
+        context: 'c16_l64',
+        preset: 'strict',
+        computeSites: true,
+        computeMadd: false,
+        computeAttrs: false,
+        computeWordReadout: true,
+      );
+
+      final flags = buildCalibratedAyahFlags(
+        eval: eval,
+        mode: ReciteMode.memorization,
+        preset: 'strict',
+        optInQalqalah: false,
+        waslBoundary: false,
+        phoneticCount: phoneticCount,
+        displayWordCount: phoneticCount,
+      );
+
+      expect(flags, isNotEmpty,
+          reason: 'Memorization strict mode must catch official planted mistake clip');
+      final word1Flag = flags.firstWhere((f) => f.displayWordIndex == 1);
+      expect(word1Flag.expectedArabic, isNotNull);
+      expect(word1Flag.expectedArabic, isNotEmpty);
+      expect(word1Flag.heardArabic, isNotNull);
+      expect(word1Flag.heardArabic, isNotEmpty);
+      expect(word1Flag.detailArabic, isNotNull);
+      expect(word1Flag.detailArabic, contains('←'));
+    });
+
+    test('produces ZERO flags on all 7 clean v4.0 clips in strict memorization mode', () {
+      const cleanIds = [
+        'c16_l64/Husary_001001',
+        'c16_l64/Abdul_001001',
+        'c16_l64/Saood_001001',
+        'c16_l64/Husary_112001',
+        'c16_l64/Abdul_112002',
+        'c16_l64/Husary_001003',
+        'c16_l64/Saood_112002',
+      ];
+      for (final id in cleanIds) {
+        final c = vectorCases.firstWhere((x) => x['id'] == id);
+        final heads = headsByCaseId[id]!;
+        final inp = c['input'] as Map<String, dynamic>;
+        final units = (inp['units'] as List).cast<int>();
+        final words = (inp['words'] as List).cast<int>();
+        final phoneticCount = words.toSet().length;
+
+        final eval = TajweedFeedbackEngine.evaluate(
+          input: EngineInput(units: units, words: words),
+          heads: heads,
+          calibrationJson: baseCalJson,
+          context: 'c16_l64',
+          preset: 'strict',
+          computeSites: true,
+          computeMadd: false,
+          computeAttrs: false,
+          computeWordReadout: true,
+        );
+
+        final flags = buildCalibratedAyahFlags(
+          eval: eval,
+          mode: ReciteMode.memorization,
+          preset: 'strict',
+          optInQalqalah: false,
+          waslBoundary: false,
+          phoneticCount: phoneticCount,
+          displayWordCount: phoneticCount,
+        );
+
+        expect(flags, isEmpty, reason: 'Expected 0 flags on clean clip $id');
+      }
+    });
+  });
+
+  group('يُوقِنُونَ vs يُؤْمِنُونَ calibrated detection', () {
+    test('detects يُؤْمِنُونَ spoken instead of يُوقِنُونَ on the final word with real v4.0 calibration', () {
+      // Expected tail of Al-Baqarah 2:4: وَبِالْآخِرَةِ هُمْ يُوقِنُونَ
+      final w0 = [28, 31, 3, 32, 24, 2, 34, 8, 32, 11, 31, 4, 32]; // وَبِالْآخِرَةِ
+      final w1 = [27, 33, 25]; // هُمْ
+      final yuqinun = [29, 36, 22, 32, 26, 36, 26]; // يُوقِنُونَ (waqf)
+      final yuminun = [29, 33, 2, 25, 32, 26, 36, 26]; // يُؤْمِنُونَ (waqf)
+
+      final units = <int>[...w0, 1, ...w1, 1, ...yuqinun];
+      final words = <int>[
+        for (var i = 0; i < w0.length; i++) 0,
+        0,
+        for (var i = 0; i < w1.length; i++) 1,
+        1,
+        for (var i = 0; i < yuqinun.length; i++) 2,
+      ];
+
+      final emitted = <int>[...w0, ...w1, ...yuminun];
+      final head = _syntheticCtcHead(emitted);
+
+      final eval = TajweedFeedbackEngine.evaluate(
+        input: EngineInput(units: units, words: words),
+        heads: {
+          'log_probs': head,
+          'inter1_log_probs': head,
+        },
+        calibrationJson: baseCalJson,
+        context: 'c16_l64',
+        preset: 'strict',
+        computeSites: true,
+        computeMadd: false,
+        computeAttrs: false,
+        computeWordReadout: true,
+      );
+
+      final flags = buildCalibratedAyahFlags(
+        eval: eval,
+        mode: ReciteMode.memorization,
+        preset: 'strict',
+        optInQalqalah: false,
+        waslBoundary: false,
+        phoneticCount: 3,
+        displayWordCount: 3,
+      );
+
+      expect(flags, isNotEmpty, reason: 'Must flag يُؤْمِنُونَ vs يُوقِنُونَ');
+      final lastFlag = flags.firstWhere((f) => f.displayWordIndex == 2);
+      expect(
+        {'cons_sub', 'long_to_short', 'cons_del'}.contains(lastFlag.siteClass),
+        isTrue,
+        reason: 'Unexpected flag class: ${lastFlag.siteClass}',
+      );
+      expect(lastFlag.expectedArabic, isNotNull);
+      expect(lastFlag.expectedArabic, isNotEmpty);
+      expect(lastFlag.heardArabic, isNotNull);
+      expect(lastFlag.heardArabic, isNotEmpty);
+    });
+  });
+
+  group('TajweedPlaceFollower reachedEnd & waslBoundary guards', () {
+    final w0 = [28, 31, 3, 32, 24, 2, 34, 8, 32, 11, 31, 4, 32]; // وَبِالْآخِرَةِ
+    final w1 = [27, 33, 25]; // هُمْ
+    final yuqinun = [29, 36, 22, 32, 26, 36, 26]; // يُوقِنُونَ
+    final yuminun = [29, 33, 2, 25, 32, 26, 36, 26]; // يُؤْمِنُونَ
+    final nextUlaika = [2, 33, 24, 34, 2, 32, 23, 31]; // أُولَٰئِكَ (2:5 start)
+    final nextWord2 = [19, 31, 24, 34]; // عَلَىٰ
+
+    final follower = TajweedPlaceFollower(
+      surahNumber: 2,
+      ayahs: [
+        TajweedPlaceAyah(
+          verseNumber: 4,
+          displayWordCount: 3,
+          words: [
+            TajweedPlaceWord(index: 0, forms: [w0]),
+            TajweedPlaceWord(index: 1, forms: [w1]),
+            TajweedPlaceWord(index: 2, forms: [yuqinun]),
+          ],
+        ),
+        TajweedPlaceAyah(
+          verseNumber: 5,
+          displayWordCount: 2,
+          words: [
+            TajweedPlaceWord(index: 0, forms: [nextUlaika]),
+            TajweedPlaceWord(index: 1, forms: [nextWord2]),
+          ],
+        ),
+      ],
+    );
+
+    test('partial final word (يُوقِنُونَ cut off after [y, uu]) keeps reachedEnd == false', () {
+      final ids = [...w0, ...w1, 29, 36];
+      final tokens = [for (var i = 0; i < ids.length; i++) _tok(ids[i], i * 40)];
+      final res = follower.trackTokens(activeAyahIdx: 0, tokens: tokens, allowTaawudh: false);
+      expect(res.status, PlaceStatus.inAyah);
+      expect(res.reachedEnd, isFalse);
+      expect(res.waslBoundary, isFalse);
+    });
+
+    test('full final word (correct or mispronounced يُؤْمِنُونَ) sets reachedEnd == true and waslBoundary == false', () {
+      final correctIds = [...w0, ...w1, ...yuqinun];
+      final correctRes = follower.trackTokens(
+        activeAyahIdx: 0,
+        tokens: [for (var i = 0; i < correctIds.length; i++) _tok(correctIds[i], i * 40)],
+        allowTaawudh: false,
+      );
+      expect(correctRes.reachedEnd, isTrue);
+      expect(correctRes.waslBoundary, isFalse);
+
+      final wrongIds = [...w0, ...w1, ...yuminun];
+      final wrongRes = follower.trackTokens(
+        activeAyahIdx: 0,
+        tokens: [for (var i = 0; i < wrongIds.length; i++) _tok(wrongIds[i], i * 40)],
+        allowTaawudh: false,
+      );
+      expect(wrongRes.reachedEnd, isTrue);
+      expect(wrongRes.waslBoundary, isFalse);
+    });
+
+    test('extra garbled/mismatched tokens after final word never trigger false waslBoundary', () {
+      final garbledIds = [...w0, ...w1, ...yuqinun, 15, 16, 17, 18, 20];
+      final res = follower.trackTokens(
+        activeAyahIdx: 0,
+        tokens: [for (var i = 0; i < garbledIds.length; i++) _tok(garbledIds[i], i * 40)],
+        allowTaawudh: false,
+      );
+      expect(res.waslBoundary, isFalse);
+      expect(res.status, isNot(PlaceStatus.readyForNextAyah));
+    });
+
+    test('true continuous wasl into 2:5 (أُولَٰئِكَ) triggers readyForNextAyah with waslBoundary == true', () {
+      final waslIds = [...w0, ...w1, ...yuqinun, ...nextUlaika];
+      final res = follower.trackTokens(
+        activeAyahIdx: 0,
+        tokens: [for (var i = 0; i < waslIds.length; i++) _tok(waslIds[i], i * 40)],
+        allowTaawudh: false,
+      );
+      expect(res.status, PlaceStatus.readyForNextAyah);
+      expect(res.waslBoundary, isTrue);
+      expect(res.nextAyahIdx, 1);
+      expect(res.splitTokenIdx, w0.length + w1.length + yuqinun.length);
+    });
+  });
+
+  group('Phase 1 & 2 upgrades: c8_l64, speed, citations, scorecard', () {
+    test('detects يُؤْمِنُونَ vs يُوقِنُونَ with c8_l64 (160 ms context)', () {
+      final w0 = [28, 31, 3, 32, 24, 2, 34, 8, 32, 11, 31, 4, 32];
+      final w1 = [27, 33, 25];
+      final yuqinun = [29, 36, 22, 32, 26, 36, 26];
+      final yuminun = [29, 33, 2, 25, 32, 26, 36, 26];
+      final units = <int>[...w0, 1, ...w1, 1, ...yuqinun];
+      final words = <int>[
+        for (var i = 0; i < w0.length; i++) 0,
+        0,
+        for (var i = 0; i < w1.length; i++) 1,
+        1,
+        for (var i = 0; i < yuqinun.length; i++) 2,
+      ];
+      final head = _syntheticCtcHead([...w0, ...w1, ...yuminun]);
+
+      final eval = TajweedFeedbackEngine.evaluate(
+        input: EngineInput(units: units, words: words),
+        heads: {'log_probs': head, 'inter1_log_probs': head},
+        calibrationJson: baseCalJson,
+        context: 'c8_l64',
+        preset: 'strict',
+        computeSites: true,
+        computeMadd: false,
+        computeAttrs: false,
+        computeWordReadout: true,
+      );
+      final flags = buildCalibratedAyahFlags(
+        eval: eval,
+        mode: ReciteMode.memorization,
+        preset: 'strict',
+        optInQalqalah: false,
+        waslBoundary: false,
+        phoneticCount: 3,
+        displayWordCount: 3,
+      );
+      expect(flags, isNotEmpty);
+      expect(flags.any((f) => f.displayWordIndex == 2), isTrue);
+    });
+
+    test('warm optimized engine evaluates a 12-word ayah rapidly', () {
+      final word = [22, 31, 24, 31, 25, 33]; // 6 units
+      final units = <int>[];
+      final words = <int>[];
+      final emitted = <int>[];
+      for (var w = 0; w < 12; w++) {
+        if (w > 0) {
+          units.add(1);
+          words.add(w - 1);
+        }
+        units.addAll(word);
+        emitted.addAll(word);
+        for (var k = 0; k < word.length; k++) {
+          words.add(w);
+        }
+      }
+      final head = _syntheticCtcHead(emitted);
+      TajweedFeedbackEngine.warmCalibration(baseCalJson);
+      final sw = Stopwatch()..start();
+      final eval = TajweedFeedbackEngine.evaluate(
+        input: EngineInput(units: units, words: words),
+        heads: {'log_probs': head, 'inter1_log_probs': head},
+        calibrationJson: baseCalJson,
+        context: 'c8_l64',
+        preset: 'strict',
+        computeSites: true,
+        computeMadd: false,
+        computeAttrs: false,
+        computeWordReadout: true,
+      );
+      sw.stop();
+      // Print for transparent measurement in test log
+      // ignore: avoid_print
+      print('BENCH 12-word (72 units, ${head.frames} frames) took ${sw.elapsedMilliseconds} ms');
+      expect(eval.words.length, 12);
+      expect(eval.flaggedSiteCount('strict'), 0);
+      expect(sw.elapsedMilliseconds, lessThan(2000));
+    });
+
+    test('tajweed_citations.json adheres strictly to ref/engine.md whitelist', () {
+      final f = File('assets/explanations/tajweed_citations.json');
+      expect(f.existsSync(), isTrue);
+      final root = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+      final rules = (root['rules'] as Map).cast<String, dynamic>();
+      expect(rules, isNotEmpty);
+      const allowedStatuses = {'quoted', 'bayt', 'on_cited_page', 'located'};
+      const forbiddenIds = {
+        'R133_R160_IDGHAM_KAMIL',
+        'R210_ISTILA',
+        'R211_REH',
+        'R212_LAM_JALALA',
+      };
+      for (final entry in rules.entries) {
+        expect(forbiddenIds.contains(entry.key), isFalse, reason: 'Forbidden rule ${entry.key}');
+        final rm = entry.value as Map<String, dynamic>;
+        final cit = rm['citation'] as Map<String, dynamic>?;
+        if (cit != null) {
+          expect(allowedStatuses.contains(cit['status']), isTrue,
+              reason: 'Unverified status ${cit['status']} on ${entry.key}');
+        }
+      }
+    });
+
+    test('TajweedScorecard counts categories and picks top focus accurately', () {
+      final card = TajweedScorecard.fromResults([
+        const AyahTakeResult(
+          state: AyahState.noted,
+          heardArabic: '...',
+          flags: [
+            AyahFlagInfo(phoneticWordIndex: 0, displayWordIndex: 0, siteClass: 'cons_sub', labelAr: 'حرف'),
+            AyahFlagInfo(phoneticWordIndex: 1, displayWordIndex: 1, siteClass: 'vowel_sub', labelAr: 'حركة'),
+            AyahFlagInfo(phoneticWordIndex: 2, displayWordIndex: 2, siteClass: 'vowel_del', labelAr: 'حركة'),
+            AyahFlagInfo(phoneticWordIndex: 3, displayWordIndex: 3, siteClass: 'madd', labelAr: 'مدّ', isMadd: true),
+          ],
+        ),
+      ]);
+      expect(card.letters, 1);
+      expect(card.vowels, 2);
+      expect(card.madd, 1);
+      expect(card.qalqalah, 0);
+      expect(card.topFocusLabelAr, 'الحركات');
+    });
+  });
+}

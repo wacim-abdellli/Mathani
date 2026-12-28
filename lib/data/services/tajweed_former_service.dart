@@ -8,7 +8,7 @@ import 'package:quranlab_tajweedformer/quranlab_tajweedformer.dart';
 import 'package:record/record.dart';
 
 import '../../domain/use_cases/tajweed_feedback_engine.dart';
-import '../../domain/use_cases/tajweed_phoneme_formatter.dart';
+import '../../domain/use_cases/tajweed_place_follower.dart';
 
 /// Singleton service wrapping Quran Lab's `quranlab_tajweedformer` SDK 4.2.2
 /// (`TajweedFormer V4`) for continuous streaming, on-device Quranic recitation.
@@ -44,6 +44,8 @@ class TajweedFormerService {
   TajweedModel? _model;
   TajweedSession? _activeSession;
   String? _activeContext;
+  bool _referenceReady = false;
+  _EngineWorker? _engineWorker;
 
   final Map<(int, int), TajweedAyahUnits> _unitsCache = {};
   final Map<(int, int), List<TajweedReferenceWord>> _wordsCache = {};
@@ -51,6 +53,8 @@ class TajweedFormerService {
 
   bool get hasKey => _kEnvKey.isNotEmpty;
   bool get isModelReady => _model != null;
+  bool get isCalibrationReady => _model?.calibration != null;
+  bool get isReferenceReady => _referenceReady && _model?.reference != null;
   bool get isListening => _activeSession != null;
   TajweedModel? get model => _model;
   String? get activeContext => _activeContext ?? _model?.defaultContext;
@@ -77,7 +81,12 @@ class TajweedFormerService {
   Future<TajweedModel> ensureModel({
     void Function(int done, int total)? onProgress,
   }) async {
-    if (_model != null) return _model!;
+    if (_model != null) {
+      if (!_referenceReady && _model!.reference != null) {
+        await ensureReferenceDownloaded();
+      }
+      return _model!;
+    }
     final client = await ensureClient();
     final m = await client.model(onProgress: onProgress);
     _model = m;
@@ -90,18 +99,31 @@ class TajweedFormerService {
       _activeContext = m.defaultContext;
     }
 
-    // Fetch ayah reference pack once in the background if advertised.
-    final ref = m.reference;
-    if (ref != null) {
-      try {
-        if (!await ref.isDownloaded()) {
-          await ref.fetch();
-        }
-      } catch (e) {
-        debugPrint('QuranLab reference fetch skipped: $e');
-      }
-    }
+    // Fetch ayah reference pack once if advertised.
+    await ensureReferenceDownloaded();
     return m;
+  }
+
+  /// Ensures the canonical ayah reference pack is downloaded and verified.
+  Future<bool> ensureReferenceDownloaded() async {
+    final ref = _model?.reference;
+    if (ref == null) {
+      _referenceReady = false;
+      return false;
+    }
+    try {
+      var ready = await ref.isDownloaded();
+      if (!ready) {
+        await ref.fetch();
+        ready = await ref.isDownloaded();
+      }
+      _referenceReady = ready;
+      return ready;
+    } catch (e) {
+      debugPrint('QuranLab reference fetch skipped: $e');
+      _referenceReady = false;
+      return false;
+    }
   }
 
   /// Cached lookup of canonical Hafs ayah units from `model.reference`.
@@ -139,8 +161,8 @@ class TajweedFormerService {
   }
 
   /// Builds a [TajweedPlaceFollower] for the active Hafs section using
-  /// `model.reference.words()` (strictly for position tracking & boundary
-  /// detection — never for judging mistakes).
+  /// `model.reference.words()` and `model.reference.crossAyah()` (strictly for
+  /// position tracking & boundary detection — never for judging mistakes).
   ///
   /// Returns `null` if `model.reference` is unavailable.
   Future<TajweedPlaceFollower?> buildPlaceFollower({
@@ -162,6 +184,12 @@ class TajweedFormerService {
     for (final v in verses) {
       final rw = await referenceWords(surahNumber, v.verseNumber);
       if (rw == null || rw.isEmpty) return null;
+      TajweedReferenceCrossAyah? cross;
+      try {
+        cross = await ref.crossAyah(surahNumber, v.verseNumber);
+      } catch (_) {
+        cross = null;
+      }
       indexed.add(TajweedPlaceAyah(
         verseNumber: v.verseNumber,
         displayWordCount: v.displayWordCount,
@@ -176,6 +204,16 @@ class TajweedFormerService {
               ],
             ),
         ],
+        crossPrevForms: [
+          if (cross != null)
+            for (final f in cross.previous)
+              if (f.units.isNotEmpty) f.units,
+        ],
+        crossNextForms: [
+          if (cross != null)
+            for (final f in cross.next)
+              if (f.units.isNotEmpty) f.units,
+        ],
       ));
     }
 
@@ -187,6 +225,7 @@ class TajweedFormerService {
   }
 
   /// Starts a live microphone take using the SDK's own microphone (`model.listen()`).
+  /// Leaves `context` null so the portal/model default applies (`ref/models.md`).
   Future<TajweedSession> startListen({
     int endOnSilenceMs = 2000,
   }) async {
@@ -194,7 +233,6 @@ class TajweedFormerService {
     await cancelActiveSession();
     final session = await m.listen(
       options: TajweedSessionOptions(
-        context: activeContext,
         heads: engineHeads,
         endOnSilenceMs: endOnSilenceMs,
       ),
@@ -206,15 +244,14 @@ class TajweedFormerService {
   /// Starts a push-fed session (`model.session()`) for continuous hands-free
   /// multi-ayah capture at 16 kHz mono PCM16.
   ///
+  /// `context` is left null so the portal/model default applies (`ref/models.md`).
   /// `endOnSilenceMs` is intentionally left `null` so a mid-ayah breath or
-  /// long Madd never closes the microphone prematurely; ayah boundaries are
-  /// managed cleanly from `chunk.speech` + `TajweedPlaceFollower`.
+  /// long Madd never closes the microphone prematurely.
   Future<TajweedSession> startPushSession() async {
     final m = await ensureModel();
     await cancelActiveSession();
     final session = await m.session(
-      options: TajweedSessionOptions(
-        context: activeContext,
+      options: const TajweedSessionOptions(
         heads: engineHeads,
         sampleRate: pcmSampleRate,
       ),
@@ -234,7 +271,6 @@ class TajweedFormerService {
     final session = await m.listenFrom(
       clip,
       options: TajweedSessionOptions(
-        context: activeContext,
         heads: engineHeads,
         backend: backend,
         pace: pace,
@@ -246,11 +282,7 @@ class TajweedFormerService {
 
   /// Runs a sliced single-ayah PCM16 buffer offline at full speed (`pace: fast`)
   /// to obtain clean whole-take heads for `TajweedFeedbackEngine` after a
-  /// continuous `wasl` boundary or after stripping Ta'awwudh / Basmalah.
-  ///
-  /// Returns both the whole-take [TajweedHeads] and the finished [TajweedSession]
-  /// so the caller can invoke [reportRecitedDeferred] with the calibrated outcome
-  /// within the 30-second window.
+  /// continuous `wasl` boundary, clean restart, or stripping Ta'awwudh/Basmalah.
   ///
   /// Note: caller must have already closed/cancelled any active session first,
   /// since `TajweedModel` permits one open session at a time.
@@ -273,8 +305,7 @@ class TajweedFormerService {
     final session = await m.listenFromSamples(
       floats,
       sampleRate,
-      options: TajweedSessionOptions(
-        context: activeContext,
+      options: const TajweedSessionOptions(
         heads: engineHeads,
         backend: TajweedSessionBackend.cpu,
         pace: TajweedPace.fast,
@@ -358,6 +389,27 @@ class TajweedFormerService {
     );
   }
 
+  /// Finishes [session], returns its whole-take heads, and clears `_activeSession`
+  /// when it matches.
+  Future<TajweedHeads> finishSession(TajweedSession session) async {
+    final heads = await session.finish();
+    if (_activeSession == session) {
+      _activeSession = null;
+    }
+    return heads;
+  }
+
+  /// Cancels [session] cleanly and clears `_activeSession` when it matches.
+  Future<void> cancelSession(TajweedSession? session) async {
+    if (session == null) return;
+    if (_activeSession == session) {
+      _activeSession = null;
+    }
+    try {
+      await session.cancel();
+    } catch (_) {}
+  }
+
   /// Cancels any active take cleanly.
   Future<void> cancelActiveSession() async {
     final s = _activeSession;
@@ -369,10 +421,11 @@ class TajweedFormerService {
     }
   }
 
-  /// Evaluates a finished take against one canonical Hafs ayah (or a retry
-  /// span starting at [startWordIdx] when the learner restarts near a flagged
-  /// word instead of repeating the whole ayah) using the documented
+  /// Evaluates one complete canonical Hafs ayah using the documented
   /// [TajweedFeedbackEngine] and `model.calibration`.
+  ///
+  /// Runs both calibrated per-site checks and the `word` readout (when present
+  /// in `model.calibration`, `strict` preset by default).
   ///
   /// Returns `null` when `model.calibration` or `model.reference` is missing so
   /// the caller shows what was heard without making uncalibrated judgements.
@@ -380,16 +433,26 @@ class TajweedFormerService {
     required TajweedHeads heads,
     required int surah,
     required int ayah,
-    int startWordIdx = 0,
     String preset = 'strict',
     Set<String> optIn = const {},
-    bool computeWordReadout = false,
+    bool computeSites = true,
+    bool computeMadd = true,
+    bool computeAttrs = true,
+    bool computeWordReadout = true,
   }) async {
     final m = _model;
     final cal = m?.calibration;
     if (m == null || cal == null || m.reference == null) return null;
 
-    final ctx = activeContext ?? m.defaultContext;
+    final rawCtx = activeContext ?? m.defaultContext;
+    final ctx = cal.contexts.contains(rawCtx)
+        ? rawCtx
+        : (() {
+            debugPrint(
+              'Calibration missing context "$rawCtx"; falling back to "${cal.defaultContext ?? m.defaultContext}".',
+            );
+            return cal.defaultContext ?? m.defaultContext;
+          })();
     final logProbs = heads['log_probs'];
     final inter1 = heads['inter1_log_probs'];
     if (logProbs == null || inter1 == null) return null;
@@ -397,32 +460,18 @@ class TajweedFormerService {
     final allRawWords = await referenceWords(surah, ayah);
     if (allRawWords == null || allRawWords.isEmpty) return null;
 
-    final safeStart = startWordIdx.clamp(0, allRawWords.length - 1);
-    final rawWords = safeStart == 0 ? allRawWords : allRawWords.sublist(safeStart);
+    final rawWords = allRawWords;
 
     // Build exact bar-separated units and word indices for the target span.
     final units = <int>[];
     final wordIndices = <int>[];
-    if (safeStart == 0) {
-      final ayahUnits = await referenceUnits(surah, ayah);
-      if (ayahUnits == null) return null;
-      var w = 0;
-      for (final u in ayahUnits.units) {
-        units.add(u);
-        wordIndices.add(w);
-        if (u == TajweedFeedbackEngine.wordBarId) w++;
-      }
-    } else {
-      for (var w = 0; w < rawWords.length; w++) {
-        if (w > 0) {
-          units.add(TajweedFeedbackEngine.wordBarId);
-          wordIndices.add(w - 1);
-        }
-        for (final u in rawWords[w].units) {
-          units.add(u);
-          wordIndices.add(w);
-        }
-      }
+    final ayahUnits = await referenceUnits(surah, ayah);
+    if (ayahUnits == null) return null;
+    var w = 0;
+    for (final u in ayahUnits.units) {
+      units.add(u);
+      wordIndices.add(w);
+      if (u == TajweedFeedbackEngine.wordBarId) w++;
     }
 
     // Extract lengthening & geminate positions in bar-free path coordinates.
@@ -471,19 +520,101 @@ class TajweedFormerService {
     );
     final calJson = cal.json;
 
-    // Run CTC forward-backward + calibrated scoring off the Flutter UI thread
-    // so animations, word chips, and live audio remain silky smooth at 60 FPS.
-    return Isolate.run(
-      () => TajweedFeedbackEngine.evaluate(
+    // Run CTC forward-backward + calibrated scoring on a persistent warm
+    // worker isolate (zero per-ayah isolate spawn & zero 60 KB JSON re-parse!).
+    try {
+      final worker = await _ensureEngineWorker(calJson);
+      return await worker.evaluate(
         input: input,
         heads: headMatrices,
         calibrationJson: calJson,
         context: ctx,
         preset: preset,
         optIn: optIn,
+        computeSites: computeSites,
+        computeMadd: computeMadd,
+        computeAttrs: computeAttrs,
         computeWordReadout: computeWordReadout,
-      ),
-    );
+      );
+    } catch (e) {
+      debugPrint('Warm engine worker fallback: $e');
+      disposeEngineWorker();
+      return Isolate.run(
+        () => TajweedFeedbackEngine.evaluate(
+          input: input,
+          heads: headMatrices,
+          calibrationJson: calJson,
+          context: ctx,
+          preset: preset,
+          optIn: optIn,
+          computeSites: computeSites,
+          computeMadd: computeMadd,
+          computeAttrs: computeAttrs,
+          computeWordReadout: computeWordReadout,
+        ),
+      );
+    }
+  }
+
+  /// Spawns and warms the persistent background evaluation isolate ahead of
+  /// the learner's first ayah so even ayah #1 evaluates instantaneously.
+  Future<void> warmUpEngineWorker() async {
+    final calJson = _model?.calibration?.json;
+    if (calJson == null) return;
+    try {
+      await _ensureEngineWorker(calJson);
+    } catch (e) {
+      debugPrint('Engine worker pre-warm skipped: $e');
+    }
+  }
+
+  Future<_EngineWorker> _ensureEngineWorker(String calibrationJson) async {
+    final existing = _engineWorker;
+    if (existing != null && !existing.isClosed) return existing;
+    final worker = await _EngineWorker.spawn(calibrationJson);
+    _engineWorker = worker;
+    return worker;
+  }
+
+  /// Shuts down the persistent background evaluation isolate cleanly.
+  void disposeEngineWorker() {
+    final w = _engineWorker;
+    _engineWorker = null;
+    w?.close();
+  }
+
+  /// Downloads the model ahead of use (no-op if already cached).
+  Future<void> prefetch({void Function(int done, int total)? onProgress}) async {
+    final c = await ensureClient();
+    await c.prefetch(onProgress: onProgress);
+  }
+
+  /// Stops an active model download.
+  Future<void> cancelDownload() async {
+    final c = await ensureClient();
+    await c.cancelDownload();
+  }
+
+  /// Returns storage info for downloaded TajweedFormer model builds.
+  Future<TajweedStorage> storage() async {
+    final c = await ensureClient();
+    return c.storage();
+  }
+
+  /// Removes downloaded TajweedFormer model builds (keeps `model.reference`).
+  Future<void> removeModels() async {
+    await cancelActiveSession();
+    disposeEngineWorker();
+    final m = _model;
+    _model = null;
+    _referenceReady = false;
+    if (m != null) {
+      try {
+        await m.close();
+      } catch (_) {}
+    }
+    final c = await ensureClient();
+    await c.removeModels();
   }
 
   /// Opens Quran Lab's own sharing consent settings sheet.
@@ -503,8 +634,53 @@ class TajweedFormerService {
   }
 }
 
+/// Encodes raw mono signed 16-bit PCM samples into a standard RIFF/WAVE byte
+/// buffer with a 44-byte header so `audioplayers` (`BytesSource`) can replay
+/// the learner's own recording instantly from memory (zero disk writes).
+Uint8List encodePcm16ToWav(
+  Int16List pcm16, {
+  int sampleRate = TajweedFormerService.pcmSampleRate,
+}) {
+  final dataLen = pcm16.length * 2;
+  final out = Uint8List(44 + dataLen);
+  final bd = ByteData.view(out.buffer);
+  // "RIFF"
+  bd.setUint8(0, 0x52);
+  bd.setUint8(1, 0x49);
+  bd.setUint8(2, 0x46);
+  bd.setUint8(3, 0x46);
+  bd.setUint32(4, 36 + dataLen, Endian.little);
+  // "WAVE"
+  bd.setUint8(8, 0x57);
+  bd.setUint8(9, 0x41);
+  bd.setUint8(10, 0x56);
+  bd.setUint8(11, 0x45);
+  // "fmt "
+  bd.setUint8(12, 0x66);
+  bd.setUint8(13, 0x6D);
+  bd.setUint8(14, 0x74);
+  bd.setUint8(15, 0x20);
+  bd.setUint32(16, 16, Endian.little); // PCM chunk size
+  bd.setUint16(20, 1, Endian.little); // PCM format
+  bd.setUint16(22, 1, Endian.little); // mono
+  bd.setUint32(24, sampleRate, Endian.little);
+  bd.setUint32(28, sampleRate * 2, Endian.little); // byte rate
+  bd.setUint16(32, 2, Endian.little); // block align
+  bd.setUint16(34, 16, Endian.little); // bits per sample
+  // "data"
+  bd.setUint8(36, 0x64);
+  bd.setUint8(37, 0x61);
+  bd.setUint8(38, 0x74);
+  bd.setUint8(39, 0x61);
+  bd.setUint32(40, dataLen, Endian.little);
+  for (var i = 0; i < pcm16.length; i++) {
+    bd.setInt16(44 + i * 2, pcm16[i], Endian.little);
+  }
+  return out;
+}
+
 /// Captures raw 16 kHz mono signed-16-bit PCM continuously with safe odd-byte
-/// carryover and zero hardware DSP (`autoGain/echoCancel/noiseSuppress = false`)
+/// carryover, RMS metering, and zero hardware DSP (`autoGain/echoCancel/noiseSuppress = false`)
 /// so TajweedFormer receives authentic acoustic cues for Madd, Qalqalah, and
 /// Ghunna.
 class ContinuousPcmMic {
@@ -518,10 +694,22 @@ class ContinuousPcmMic {
 
   bool get isRunning => _running;
 
+  static double computeNormalizedLevel(Int16List samples) {
+    if (samples.isEmpty) return 0.0;
+    var sumSq = 0.0;
+    for (var i = 0; i < samples.length; i++) {
+      final v = samples[i] / 32768.0;
+      sumSq += v * v;
+    }
+    final rms = math.sqrt(sumSq / samples.length);
+    return ((rms - 0.004) / 0.16).clamp(0.0, 1.0);
+  }
+
   Future<bool> hasPermission() => _recorder.hasPermission();
 
   Future<void> start({
     required void Function(Int16List samples) onSamples,
+    void Function(double level)? onLevel,
     void Function(Object error)? onError,
   }) async {
     await stop();
@@ -562,6 +750,9 @@ class ContinuousPcmMic {
         for (var i = 0; i < sampleCount; i++) {
           out[i] = bd.getInt16(i * 2, Endian.little);
         }
+        if (onLevel != null) {
+          onLevel(computeNormalizedLevel(out));
+        }
         onSamples(out);
       },
       onError: (Object err) {
@@ -590,44 +781,51 @@ class ContinuousPcmMic {
   }
 }
 
-/// Bounded PCM16 take buffer that records the current ayah's raw samples (up to
-/// [maxSeconds]) so `wasl` boundaries and Ta'awwudh/Basmalah openings can be
-/// sliced cleanly with zero clipped consonants.
+/// Bounded PCM16 take buffer with a **monotonic sample-origin clock** so
+/// dropping old chunks past [maxSeconds] NEVER desynchronizes session
+/// timestamps (`decoded.tokens[].firstMs`, `chunk.endMs`) from audio slices.
 class PcmTakeBuffer {
   PcmTakeBuffer({
     this.sampleRate = TajweedFormerService.pcmSampleRate,
-    this.maxSeconds = 90,
+    this.maxSeconds = 120,
   });
 
   final int sampleRate;
   final int maxSeconds;
 
   final List<Int16List> _chunks = [];
-  int _totalSamples = 0;
+  int _originSample = 0;
+  int _bufferedSamples = 0;
 
-  int get totalSamples => _totalSamples;
-  int get totalMs => (_totalSamples * 1000) ~/ sampleRate;
+  int get originSample => _originSample;
+  int get originMs => (_originSample * 1000) ~/ sampleRate;
+  int get totalSamples => _originSample + _bufferedSamples;
+  int get bufferedSamples => _bufferedSamples;
+  int get totalMs => (totalSamples * 1000) ~/ sampleRate;
   int get maxSamples => sampleRate * maxSeconds;
 
   void add(Int16List samples) {
     if (samples.isEmpty) return;
     _chunks.add(samples);
-    _totalSamples += samples.length;
-    while (_totalSamples > maxSamples && _chunks.length > 1) {
+    _bufferedSamples += samples.length;
+    while (_bufferedSamples > maxSamples && _chunks.length > 1) {
       final removed = _chunks.removeAt(0);
-      _totalSamples -= removed.length;
+      _bufferedSamples -= removed.length;
+      _originSample += removed.length;
     }
   }
 
-  /// Extracts `[startMs .. endMs]` (clamped safely) as a single contiguous
-  /// [Int16List]. Passing `endMs: null` slices to the end of the buffer.
+  /// Extracts session-timeline `[startMs .. endMs]` (automatically shifted by
+  /// [originSample]) as a contiguous [Int16List]. Passing `endMs: null` slices
+  /// to the end of the buffer.
   Int16List sliceMs({required int startMs, int? endMs}) {
-    if (_totalSamples == 0) return Int16List(0);
-    final startSample = ((startMs * sampleRate) ~/ 1000).clamp(0, _totalSamples);
-    final endSample = endMs == null
-        ? _totalSamples
-        : ((endMs * sampleRate) ~/ 1000).clamp(startSample, _totalSamples);
-    final len = math.max(0, endSample - startSample);
+    if (_bufferedSamples == 0) return Int16List(0);
+    final reqStart = (startMs * sampleRate) ~/ 1000;
+    final reqEnd = endMs == null ? totalSamples : (endMs * sampleRate) ~/ 1000;
+
+    final startLocal = (reqStart - _originSample).clamp(0, _bufferedSamples);
+    final endLocal = (reqEnd - _originSample).clamp(startLocal, _bufferedSamples);
+    final len = math.max(0, endLocal - startLocal);
     if (len == 0) return Int16List(0);
 
     final out = Int16List(len);
@@ -636,13 +834,13 @@ class PcmTakeBuffer {
     for (final c in _chunks) {
       final cStart = offset;
       final cEnd = offset + c.length;
-      if (cEnd <= startSample) {
+      if (cEnd <= startLocal) {
         offset = cEnd;
         continue;
       }
-      if (cStart >= endSample) break;
-      final copyStart = math.max(0, startSample - cStart);
-      final copyEnd = math.min(c.length, endSample - cStart);
+      if (cStart >= endLocal) break;
+      final copyStart = math.max(0, startLocal - cStart);
+      final copyEnd = math.min(c.length, endLocal - cStart);
       final count = copyEnd - copyStart;
       out.setRange(outPos, outPos + count, c, copyStart);
       outPos += count;
@@ -653,6 +851,156 @@ class PcmTakeBuffer {
 
   void clear() {
     _chunks.clear();
-    _totalSamples = 0;
+    _originSample = 0;
+    _bufferedSamples = 0;
+  }
+}
+
+// ---- Persistent warm worker isolate for sub-25ms calibrated evaluations ----
+
+class _EngineEvalRequest {
+  const _EngineEvalRequest({
+    required this.id,
+    required this.input,
+    required this.heads,
+    required this.calibrationJson,
+    required this.context,
+    required this.preset,
+    required this.optIn,
+    required this.computeSites,
+    required this.computeMadd,
+    required this.computeAttrs,
+    required this.computeWordReadout,
+  });
+
+  final int id;
+  final EngineInput input;
+  final Map<String, EngineHeadMatrix> heads;
+  final String calibrationJson;
+  final String context;
+  final String preset;
+  final List<String> optIn;
+  final bool computeSites;
+  final bool computeMadd;
+  final bool computeAttrs;
+  final bool computeWordReadout;
+}
+
+class _EngineWorker {
+  _EngineWorker._(this._isolate, this._sendPort, this._receivePort) {
+    _sub = _receivePort.listen((msg) {
+      if (msg is List && msg.length == 3) {
+        final id = msg[0] as int;
+        final c = _pending.remove(id);
+        if (c == null) return;
+        final err = msg[2];
+        if (err != null) {
+          c.completeError(StateError(err.toString()));
+        } else {
+          c.complete(msg[1] as EngineResult);
+        }
+      }
+    });
+  }
+
+  final Isolate _isolate;
+  final SendPort _sendPort;
+  final ReceivePort _receivePort;
+  StreamSubscription<dynamic>? _sub;
+  final Map<int, Completer<EngineResult>> _pending = {};
+  int _nextId = 1;
+  bool _closed = false;
+
+  bool get isClosed => _closed;
+
+  static Future<_EngineWorker> spawn(String calibrationJson) async {
+    final readyPort = ReceivePort();
+    final isolate = await Isolate.spawn(_entryPoint, [readyPort.sendPort, calibrationJson]);
+    final workerSend = await readyPort.first as SendPort;
+    readyPort.close();
+
+    final replyPort = ReceivePort();
+    workerSend.send(replyPort.sendPort);
+    return _EngineWorker._(isolate, workerSend, replyPort);
+  }
+
+  static void _entryPoint(List<dynamic> init) {
+    final readySend = init[0] as SendPort;
+    final warmCalJson = init[1] as String;
+    TajweedFeedbackEngine.warmCalibration(warmCalJson);
+
+    final cmdPort = ReceivePort();
+    readySend.send(cmdPort.sendPort);
+
+    SendPort? replySend;
+    cmdPort.listen((msg) {
+      if (msg is SendPort) {
+        replySend = msg;
+      } else if (msg is _EngineEvalRequest && replySend != null) {
+        try {
+          final res = TajweedFeedbackEngine.evaluate(
+            input: msg.input,
+            heads: msg.heads,
+            calibrationJson: msg.calibrationJson,
+            context: msg.context,
+            preset: msg.preset,
+            optIn: msg.optIn.toSet(),
+            computeSites: msg.computeSites,
+            computeMadd: msg.computeMadd,
+            computeAttrs: msg.computeAttrs,
+            computeWordReadout: msg.computeWordReadout,
+          );
+          replySend!.send([msg.id, res, null]);
+        } catch (e) {
+          replySend!.send([msg.id, null, e.toString()]);
+        }
+      }
+    });
+  }
+
+  Future<EngineResult> evaluate({
+    required EngineInput input,
+    required Map<String, EngineHeadMatrix> heads,
+    required String calibrationJson,
+    required String context,
+    required String preset,
+    required Set<String> optIn,
+    required bool computeSites,
+    required bool computeMadd,
+    required bool computeAttrs,
+    required bool computeWordReadout,
+  }) {
+    if (_closed) {
+      return Future.error(StateError('Engine worker is closed.'));
+    }
+    final id = _nextId++;
+    final completer = Completer<EngineResult>();
+    _pending[id] = completer;
+    _sendPort.send(_EngineEvalRequest(
+      id: id,
+      input: input,
+      heads: heads,
+      calibrationJson: calibrationJson,
+      context: context,
+      preset: preset,
+      optIn: optIn.toList(),
+      computeSites: computeSites,
+      computeMadd: computeMadd,
+      computeAttrs: computeAttrs,
+      computeWordReadout: computeWordReadout,
+    ));
+    return completer.future;
+  }
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    unawaited(_sub?.cancel());
+    _receivePort.close();
+    for (final c in _pending.values) {
+      c.completeError(StateError('Engine worker closed.'));
+    }
+    _pending.clear();
+    _isolate.kill(priority: Isolate.immediate);
   }
 }

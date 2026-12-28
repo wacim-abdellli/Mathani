@@ -537,6 +537,12 @@ class AppViewModel extends ChangeNotifier {
   Future<List<CanonicalVerse>> loadCanonicalSurahReadOnly(int surahNumber) =>
       _canonicalService.loadSurahVerses(activeEditionId, surahNumber);
 
+  Future<List<CanonicalVerse>> loadCanonicalSurahForRiwayaReadOnly(
+    int surahNumber,
+    QuranRiwaya targetRiwaya,
+  ) =>
+      _canonicalService.loadSurahVerses(targetRiwaya.editionId, surahNumber);
+
   Future<SurahTreeSpec?> loadSurahTreeReadOnly(int surahNumber) async {
     final cached = treeForSurah(surahNumber);
     if (cached != null) return cached;

@@ -33,8 +33,11 @@ Future<void> _initQuranLab() async {
   }
 }
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await SystemChrome.setPreferredOrientations([
+    DeviceOrientation.portraitUp,
+  ]);
   if (_kQuranLabKey.isNotEmpty) {
     // Initialize Quran Lab TajweedFormer SDK once per process so the app
     // registers cleanly with the configured git-ignored key.

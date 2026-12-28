@@ -287,5 +287,56 @@ void main() {
       expect(match.reachedEnd, isTrue);
       expect(match.similarity, greaterThan(0.85));
     });
+
+    test('v2: tracks settledFollowedWordCount conservatively without tail spoilers', () {
+      final f = TajweedPlaceFollower(
+        surahNumber: 1,
+        ayahs: [mkAyah(1, f1)],
+        basmalahWords: f1,
+      );
+      final flatIds = f1.expand((w) => w).toList();
+      final tokens = [for (var i = 0; i < flatIds.length; i++) _tok(flatIds[i], '', i * 40)];
+      // Only first word's tokens are settled!
+      final res = f.trackTokens(
+        activeAyahIdx: 0,
+        tokens: tokens,
+        settledCount: f1.first.length,
+        allowTaawudh: false,
+      );
+      expect(res.status, PlaceStatus.inAyah);
+      expect(res.followedWordCount, 4);
+      expect(res.settledFollowedWordCount, 1);
+    });
+
+    test('v2: keeps word breaks even on very long ayahs (>60k DP cells)', () {
+      // Synthesize a 60-word ayah (each 6 units = 360 units -> 360*360 = 129,600 cells)
+      final longWords = [
+        for (var w = 0; w < 60; w++) [3 + (w % 10), 31, 13 + (w % 8), 32, 24, 33],
+      ];
+      final f = TajweedPlaceFollower(
+        surahNumber: 2,
+        ayahs: [mkAyah(282, longWords)],
+      );
+      final flatIds = longWords.expand((w) => w).toList();
+      final tokens = [for (var i = 0; i < flatIds.length; i++) _tok(flatIds[i], '', i * 40)];
+      final res = f.trackTokens(activeAyahIdx: 0, tokens: tokens, allowTaawudh: false);
+      expect(res.status, PlaceStatus.inAyah);
+      expect(res.reachedEnd, isTrue);
+      expect(res.wordBreakTokenIndices.length, 59);
+    });
+
+    test('v2: detects clean restart from word 0 after a false start', () {
+      final w0 = [10, 34, 24, 32, 23, 31];
+      final w1 = [24, 23, 32, 4, 34, 3, 33];
+      final w2 = [24, 34];
+      final w3 = [11, 31, 29, 3, 31];
+      final ayah = mkAyah(2, [w0, w1, w2, w3]);
+      final f = TajweedPlaceFollower(surahNumber: 2, ayahs: [ayah]);
+      // False start `[10, 34, 9, 9, 9, 9]` followed by clean ayah `[w0, w1, w2, w3]`
+      final heard = [10, 34, 9, 9, 9, 9, ...w0, ...w1, ...w2, ...w3];
+      final tokens = [for (var i = 0; i < heard.length; i++) _tok(heard[i], '', i * 40)];
+      final res = f.trackTokens(activeAyahIdx: 0, tokens: tokens, allowTaawudh: false);
+      expect(res.restartTokenIdx, 6);
+    });
   });
 }
