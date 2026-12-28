@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'tajweed_multihead_audit.dart';
+
 /// Pure-Dart implementation of the documented Quran Lab TajweedFormer V4
 /// feedback engine (https://sdk.quranlab.ai/docs/engine).
 ///
@@ -1419,6 +1421,7 @@ class EngineResult {
     required this.geminationItems,
     required this.mustFlag,
     required this.activePreset,
+    this.multiHeadAudit,
   });
 
   final List<int> path;
@@ -1432,6 +1435,24 @@ class EngineResult {
   final List<EngineGeminationItem> geminationItems;
   final Map<String, List<(int, String)>> mustFlag;
   final String activePreset;
+
+  /// Optional empirically measured multi-head CTC audit (null on base vector tests).
+  final MultiHeadAuditResult? multiHeadAudit;
+
+  EngineResult copyWithAudit(MultiHeadAuditResult audit) => EngineResult(
+        path: path,
+        pathWord: pathWord,
+        sites: sites,
+        words: words,
+        spans: spans,
+        shortVowelMedianFrames: shortVowelMedianFrames,
+        maddItems: maddItems,
+        qalqalahItems: qalqalahItems,
+        geminationItems: geminationItems,
+        mustFlag: mustFlag,
+        activePreset: activePreset,
+        multiHeadAudit: audit,
+      );
 
   /// Count of flagged sites under [preset] (`strict` by default).
   int flaggedSiteCount([String? preset]) {

@@ -9,17 +9,16 @@ import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:quranlab_tajweedformer/quranlab_tajweedformer.dart';
 
-/// Real on-device verification running directly on the connected Android phone:
+/// Real on-device end-to-end verification running directly on the connected phone:
 /// 1. `client.diagnose()` confirms key accepted, model verified, and active context.
-/// 2. Plays a bundled `model.sampleClips` clip (no mic needed) through the real
-///    native TajweedFormer V4 CPU engine.
-/// 3. Evaluates the take with our warm worker isolate (`TajweedFormerService.evaluateAyahTake`)
-///    and prints real hardware timings in milliseconds.
-/// 4. Writes a padded WAV file and replays it via `AudioPlayer(DeviceFileSource)`.
+/// 2. Plays a bundled `model.sampleClips` clip (no mic needed) through CPU engine.
+/// 3. Clean check (`1:1` vs `1:1`) -> **0 flags** (base + `TajweedMultiHeadAudit`).
+/// 4. Wrong ayah check (`1:1` clip vs `112:1` units) -> **caught RED (`wrong_ayah`)**.
+/// 5. Writes a padded WAV file and replays it via `AudioPlayer(DeviceFileSource)`.
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('Live on-device TajweedFormer V4 + warm engine + WAV replay check', (tester) async {
+  testWidgets('Live on-device TajweedFormer V4 + multi-head audit + WAV replay check', (tester) async {
     final tf = TajweedFormerService.instance;
     final model = await tf.ensureModel();
     expect(model.calibration, isNotNull);
@@ -33,7 +32,6 @@ void main() {
 
     await tf.warmUpEngineWorker();
 
-    // Pick first bundled clip (e.g. Husary_001001 or Abdul_001001).
     expect(model.sampleClips, isNotEmpty);
     final clip = model.sampleClips.first;
     // ignore: avoid_print
@@ -53,7 +51,6 @@ void main() {
     print('[LIVE] heard=${decoded.text} finish=${finishSw.elapsedMilliseconds}ms');
     expect(decoded.tokens, isNotEmpty);
 
-    // Evaluate Surah 1:1 (or 112:1 if clip name contains 112001).
     final isIkhlas = clip.name.contains('112001');
     final isFatihah3 = clip.name.contains('001003');
     final isIkhlas2 = clip.name.contains('112002');
@@ -73,9 +70,10 @@ void main() {
     );
     evalSw.stop();
     expect(eval, isNotNull);
+    expect(eval!.multiHeadAudit?.profileActive, isTrue);
 
-    final flags = buildCalibratedAyahFlags(
-      eval: eval!,
+    final cleanFlags = buildCalibratedAyahFlags(
+      eval: eval,
       mode: ReciteMode.memorization,
       preset: 'strict',
       optInQalqalah: false,
@@ -84,11 +82,39 @@ void main() {
       displayWordCount: eval.words.length,
     );
     // ignore: avoid_print
-    print('[LIVE] eval $surah:$ayah took ${evalSw.elapsedMilliseconds}ms flags=${flags.length} sites=${eval.sites.length} words=${eval.words.length}');
+    print('[LIVE] clean $surah:$ayah eval=${evalSw.elapsedMilliseconds}ms flags=${cleanFlags.length} auditActive=${eval.multiHeadAudit?.profileActive}');
+    expect(cleanFlags, isEmpty, reason: 'Clean bundled clip must produce 0 flags');
+
+    // Wrong-ayah check: evaluate same clip against a completely different ayah!
+    final wrongSurah = surah == 112 ? 1 : 112;
+    final wrongEval = await tf.evaluateAyahTake(
+      heads: heads,
+      surah: wrongSurah,
+      ayah: 1,
+      preset: 'strict',
+      computeSites: true,
+      computeMadd: false,
+      computeAttrs: false,
+      computeWordReadout: true,
+    );
+    expect(wrongEval, isNotNull);
+    final wrongFlags = buildCalibratedAyahFlags(
+      eval: wrongEval!,
+      mode: ReciteMode.memorization,
+      preset: 'strict',
+      optInQalqalah: false,
+      waslBoundary: false,
+      phoneticCount: wrongEval.words.length,
+      displayWordCount: wrongEval.words.length,
+    );
+    // ignore: avoid_print
+    print('[LIVE] wrong $surah:$ayah vs $wrongSurah:1 flags=${wrongFlags.map((f) => f.siteClass).toList()}');
+    expect(wrongFlags, isNotEmpty, reason: 'Wrong ayah must be caught');
+    expect(wrongFlags.any((f) => f.siteClass == 'wrong_ayah' && f.isWholeAyah), isTrue);
 
     // Sync WAV encode + real DeviceFileSource playback on Android hardware.
     final wavSw = Stopwatch()..start();
-    final synthPcm = Int16List(16000); // 1 second silence
+    final synthPcm = Int16List(16000);
     final wavBytes = encodePcm16ToWav(synthPcm);
     final dir = await getTemporaryDirectory();
     final f = File('${dir.path}/mathani_live_check.wav');

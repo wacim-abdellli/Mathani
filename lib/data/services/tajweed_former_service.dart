@@ -8,6 +8,7 @@ import 'package:quranlab_tajweedformer/quranlab_tajweedformer.dart';
 import 'package:record/record.dart';
 
 import '../../domain/use_cases/tajweed_feedback_engine.dart';
+import '../../domain/use_cases/tajweed_multihead_audit.dart';
 import '../../domain/use_cases/tajweed_place_follower.dart';
 
 /// Singleton service wrapping Quran Lab's `quranlab_tajweedformer` SDK 4.2.2
@@ -31,13 +32,17 @@ class TajweedFormerService {
   static const String _kEnvKey = String.fromEnvironment('QURANLAB_KEY');
   static const int pcmSampleRate = 16000;
 
-  /// The five heads read by the documented feedback engine (`ref/engine.md`).
+  /// The five documented engine heads plus V4's middle acoustic head
+  /// (`inter4_log_probs`) and `conf` for the empirically measured multi-head
+  /// wrong-word / wrong-ayah CTC audit (`TajweedMultiHeadAudit`).
   static const List<String> engineHeads = [
     'log_probs',
     'inter1_log_probs',
+    'inter4_log_probs',
     'timing_log_probs',
     'attr_qalqalah',
     'gem',
+    'conf',
   ];
 
   TajweedClient? _client;
@@ -519,6 +524,7 @@ class TajweedFormerService {
       geminate: geminate,
     );
     final calJson = cal.json;
+    final calSha256 = cal.sha256;
 
     // Run CTC forward-backward + calibrated scoring on a persistent warm
     // worker isolate (zero per-ayah isolate spawn & zero 60 KB JSON re-parse!).
@@ -528,6 +534,7 @@ class TajweedFormerService {
         input: input,
         heads: headMatrices,
         calibrationJson: calJson,
+        calibrationSha256: calSha256,
         context: ctx,
         preset: preset,
         optIn: optIn,
@@ -543,6 +550,7 @@ class TajweedFormerService {
         input: input,
         heads: headMatrices,
         calibrationJson: calJson,
+        calibrationSha256: calSha256,
         context: ctx,
         preset: preset,
         optIn: optIn.toList(),
@@ -879,6 +887,7 @@ class _TopLevelEvalArgs {
     required this.input,
     required this.heads,
     required this.calibrationJson,
+    required this.calibrationSha256,
     required this.context,
     required this.preset,
     required this.optIn,
@@ -891,6 +900,7 @@ class _TopLevelEvalArgs {
   final EngineInput input;
   final Map<String, EngineHeadMatrix> heads;
   final String calibrationJson;
+  final String calibrationSha256;
   final String context;
   final String preset;
   final List<String> optIn;
@@ -900,19 +910,29 @@ class _TopLevelEvalArgs {
   final bool computeWordReadout;
 }
 
-EngineResult _runEngineEvalStatic(_TopLevelEvalArgs a) =>
-    TajweedFeedbackEngine.evaluate(
-      input: a.input,
-      heads: a.heads,
-      calibrationJson: a.calibrationJson,
-      context: a.context,
-      preset: a.preset,
-      optIn: a.optIn.toSet(),
-      computeSites: a.computeSites,
-      computeMadd: a.computeMadd,
-      computeAttrs: a.computeAttrs,
-      computeWordReadout: a.computeWordReadout,
-    );
+EngineResult _runEngineEvalStatic(_TopLevelEvalArgs a) {
+  final base = TajweedFeedbackEngine.evaluate(
+    input: a.input,
+    heads: a.heads,
+    calibrationJson: a.calibrationJson,
+    context: a.context,
+    preset: a.preset,
+    optIn: a.optIn.toSet(),
+    computeSites: a.computeSites,
+    computeMadd: a.computeMadd,
+    computeAttrs: a.computeAttrs,
+    computeWordReadout: a.computeWordReadout,
+  );
+  if (!a.computeSites && !a.computeWordReadout) return base;
+  final audit = TajweedMultiHeadAudit.analyze(
+    baseResult: base,
+    heads: a.heads,
+    calibrationSha256: a.calibrationSha256,
+    context: a.context,
+    preset: a.preset,
+  );
+  return base.copyWithAudit(audit);
+}
 
 // ---- Persistent warm worker isolate for sub-25ms calibrated evaluations ----
 
@@ -922,6 +942,7 @@ class _EngineEvalRequest {
     required this.input,
     required this.heads,
     required this.calibrationJson,
+    required this.calibrationSha256,
     required this.context,
     required this.preset,
     required this.optIn,
@@ -935,6 +956,7 @@ class _EngineEvalRequest {
   final EngineInput input;
   final Map<String, EngineHeadMatrix> heads;
   final String calibrationJson;
+  final String calibrationSha256;
   final String context;
   final String preset;
   final List<String> optIn;
@@ -996,7 +1018,7 @@ class _EngineWorker {
         replySend = msg;
       } else if (msg is _EngineEvalRequest && replySend != null) {
         try {
-          final res = TajweedFeedbackEngine.evaluate(
+          var res = TajweedFeedbackEngine.evaluate(
             input: msg.input,
             heads: msg.heads,
             calibrationJson: msg.calibrationJson,
@@ -1008,6 +1030,16 @@ class _EngineWorker {
             computeAttrs: msg.computeAttrs,
             computeWordReadout: msg.computeWordReadout,
           );
+          if (msg.computeSites || msg.computeWordReadout) {
+            final audit = TajweedMultiHeadAudit.analyze(
+              baseResult: res,
+              heads: msg.heads,
+              calibrationSha256: msg.calibrationSha256,
+              context: msg.context,
+              preset: msg.preset,
+            );
+            res = res.copyWithAudit(audit);
+          }
           replySend!.send([msg.id, res, null]);
         } catch (e) {
           replySend!.send([msg.id, null, e.toString()]);
@@ -1020,6 +1052,7 @@ class _EngineWorker {
     required EngineInput input,
     required Map<String, EngineHeadMatrix> heads,
     required String calibrationJson,
+    required String calibrationSha256,
     required String context,
     required String preset,
     required Set<String> optIn,
@@ -1039,6 +1072,7 @@ class _EngineWorker {
       input: input,
       heads: heads,
       calibrationJson: calibrationJson,
+      calibrationSha256: calibrationSha256,
       context: context,
       preset: preset,
       optIn: optIn.toList(),
