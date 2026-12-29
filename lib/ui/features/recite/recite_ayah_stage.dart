@@ -282,7 +282,7 @@ class ReciteAyahStage extends StatelessWidget {
     final qariPlaying = ctrl.isQariPlayingVerse(verse.verseNumber);
 
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 220),
+      duration: const Duration(milliseconds: 240),
       curve: Curves.easeOutCubic,
       padding: const EdgeInsets.fromLTRB(14, 14, 14, 18),
       decoration: BoxDecoration(
@@ -302,6 +302,30 @@ class ReciteAyahStage extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          // Integrated smooth deterministic analyzing bar (zero layout jump!).
+          SizedBox(
+            height: 4.5,
+            child: AnimatedOpacity(
+              opacity: ctrl.isEvaluating ? 1.0 : 0.0,
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              child: ClipRRect(
+                borderRadius: AtlasRadii.pillBorder,
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween(begin: 0.0, end: ctrl.isEvaluating ? ctrl.evalProgress.clamp(0.08, 1.0) : 0.0),
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  builder: (_, val, _) => LinearProgressIndicator(
+                    value: val,
+                    minHeight: 4.5,
+                    backgroundColor: p.brandAccent.withValues(alpha: p.isDark ? 0.18 : 0.12),
+                    valueColor: AlwaysStoppedAnimation(p.brandAccent),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
           // Minimal active ayah header
           Row(
             children: [

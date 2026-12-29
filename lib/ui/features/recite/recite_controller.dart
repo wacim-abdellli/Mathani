@@ -14,6 +14,7 @@ import 'package:quranlab_tajweedformer/quranlab_tajweedformer.dart';
 import '../../../data/services/tajweed_former_service.dart';
 import '../../../domain/models/quran_models.dart';
 import '../../../domain/use_cases/fsrs_and_recall.dart';
+import '../../../domain/use_cases/quran_word_aligner.dart';
 import '../../../domain/use_cases/tajweed_phoneme_formatter.dart';
 import '../../core/widgets/quran_motif_icon.dart';
 import '../app_shell/view_models/app_view_model.dart';
@@ -127,6 +128,8 @@ class ReciteController extends ChangeNotifier {
   bool _isPaused = false;
   bool _isUsingSampleClip = false;
   bool _isEvaluating = false;
+  double _evalProgress = 0.0;
+  String _evalStageLabelAr = '';
   bool _isSpeaking = false;
   bool _isOpening = false;
   bool _pausedOnNote = false;
@@ -174,6 +177,7 @@ class ReciteController extends ChangeNotifier {
   final Map<int, bool> _hintCueShownByVerse = {};
   final Map<int, Set<int>> _peekedFlagWordsByVerse = {};
   final Map<int, List<String>> _displayWordsCache = {};
+  final Map<int, List<int>> _wordAlignCache = {};
   bool _disposed = false;
 
   // ---- Getters ----
@@ -245,6 +249,8 @@ class ReciteController extends ChangeNotifier {
   bool get isPaused => _isPaused;
   bool get isUsingSampleClip => _isUsingSampleClip;
   bool get isEvaluating => _isEvaluating;
+  double get evalProgress => _evalProgress;
+  String get evalStageLabelAr => _evalStageLabelAr;
   bool get isSpeaking => _isSpeaking;
   bool get isOpening => _isOpening;
   bool get pausedOnNote => _pausedOnNote;
@@ -266,6 +272,12 @@ class ReciteController extends ChangeNotifier {
   int get passedPrefixDisplayCount => _passedPrefixDisplayCount;
   bool get hasMidAyahResume => _ayahResumePhoneticWord > 0;
 
+  void _setEvalStage(double progress, String labelAr) {
+    _evalProgress = progress.clamp(0.0, 1.0);
+    _evalStageLabelAr = labelAr;
+    _safeNotify();
+  }
+
   int get ayahResumeDisplayWord {
     final v = activeVerse;
     if (v == null || _ayahResumePhoneticWord <= 0) return 0;
@@ -273,10 +285,11 @@ class ReciteController extends ChangeNotifier {
     final phCount = _placeFollower != null && _activeIdx < _placeFollower!.ayahs.length
         ? _placeFollower!.ayahs[_activeIdx].wordCount
         : dispLen;
-    return TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
+    return QuranWordAligner.mapPhoneticWord(
       _ayahResumePhoneticWord,
-      phCount,
-      dispLen,
+      alignment: _wordAlignCache[v.verseNumber],
+      phoneticCount: phCount,
+      displayCount: dispLen,
     );
   }
 
@@ -534,18 +547,30 @@ class ReciteController extends ChangeNotifier {
   }
 
   Future<void> _rebuildPlaceFollower() async {
+    _wordAlignCache.clear();
     if (!isHafs || _selfReciteMode || _tf.model?.reference == null) {
       _placeFollower = null;
       return;
     }
     final list = activeVerses;
-    _placeFollower = await _tf.buildPlaceFollower(
+    final pf = await _tf.buildPlaceFollower(
       surahNumber: _currentSpec.surahNumber,
       verses: [
         for (final v in list)
           (verseNumber: v.verseNumber, displayWordCount: displayWordsFor(v).length),
       ],
     );
+    _placeFollower = pf;
+    if (pf != null) {
+      final count = math.min(list.length, pf.ayahs.length);
+      for (var i = 0; i < count; i++) {
+        final v = list[i];
+        _wordAlignCache[v.verseNumber] = QuranWordAligner.align(
+          displayWords: displayWordsFor(v),
+          phoneticWords: [for (final w in pf.ayahs[i].words) w.primaryUnits],
+        );
+      }
+    }
   }
 
   // ---- Preferences ----
@@ -1909,6 +1934,9 @@ class ReciteController extends ChangeNotifier {
     final effectiveEndWordIdx = evalEndWordIdx;
 
     _isEvaluating = true;
+    _evalProgress = 0.18;
+    _evalStageLabelAr = 'استلام التلاوة...';
+    final evalVisualSw = Stopwatch()..start();
     _takeEpoch++;
     _cancelTimers();
     final activeSession = _currentSession;
@@ -2049,6 +2077,7 @@ class ReciteController extends ChangeNotifier {
       // the active native session!
       final totalSw = Stopwatch()..start();
       final finishSw = Stopwatch()..start();
+      _setEvalStage(0.55, 'تحليل المخارج والحركات...');
       TajweedHeads? heads;
       TajweedSession? reportSession = activeSession;
       if (evalSlicePcm != null &&
@@ -2148,6 +2177,7 @@ class ReciteController extends ChangeNotifier {
       wavSw.stop();
 
       // ---- DEFAULT FLOW: Pause-on-Note / mid-ayah phrase / manual / last ayah ----
+      _setEvalStage(0.84, 'مراجعة دقة الآية والأوجه...');
       final evalSw = Stopwatch()..start();
       final takeResult = await _buildCalibratedResult(
         heads: heads,
@@ -2160,6 +2190,11 @@ class ReciteController extends ChangeNotifier {
       );
       evalSw.stop();
       totalSw.stop();
+      _setEvalStage(1.0, 'اكتمل التحقّق');
+      final remainingVisualMs = 260 - evalVisualSw.elapsedMilliseconds;
+      if (remainingVisualMs > 0) {
+        await Future<void>.delayed(Duration(milliseconds: remainingVisualMs));
+      }
       debugPrint(
         '[TASMEE] v=${_currentSpec.surahNumber}:${verse.verseNumber} '
         'span=$effectiveStartWordIdx..${effectiveEndWordIdx ?? "end"} mid=$isMidAyahPhrase '
@@ -2251,6 +2286,8 @@ class ReciteController extends ChangeNotifier {
           _handoffQueue.clear();
           _takeBuf.clear();
           _isEvaluating = false;
+          _evalProgress = 0.0;
+          _evalStageLabelAr = '';
           _isListening = true;
           _calmHintAr = hasMidAyahResume
               ? 'راجع الموضع الأحمر وأكمل من الكلمة ${formatNum(ayahResumeDisplayWord + 1)} مباشرة'
@@ -2264,6 +2301,8 @@ class ReciteController extends ChangeNotifier {
         _handoffQueue.clear();
         _takeBuf.clear();
         _isEvaluating = false;
+        _evalProgress = 0.0;
+        _evalStageLabelAr = '';
         _isListening = false;
         _isUsingSampleClip = false;
         _micLevel = 0.0;
@@ -2287,6 +2326,8 @@ class ReciteController extends ChangeNotifier {
         _handoffQueue.clear();
         _takeBuf.clear();
         _isEvaluating = false;
+        _evalProgress = 0.0;
+        _evalStageLabelAr = '';
         _isListening = false;
         _isUsingSampleClip = false;
         _micLevel = 0.0;
@@ -2303,6 +2344,8 @@ class ReciteController extends ChangeNotifier {
           ...queued,
         ];
         _isEvaluating = false;
+        _evalProgress = 0.0;
+        _evalStageLabelAr = '';
         _resetStuckTimer();
         await _openFreshPushSession(seedSamples: seeds);
         _safeNotify();
@@ -2429,6 +2472,13 @@ class ReciteController extends ChangeNotifier {
     final phoneticCount =
         fullRefWords != null && fullRefWords.isNotEmpty ? fullRefWords.length : spanCount;
     final dispCount = displayWordsFor(verse).length;
+    final alignMap = _wordAlignCache[verse.verseNumber] ??
+        (fullRefWords != null && fullRefWords.isNotEmpty
+            ? (_wordAlignCache[verse.verseNumber] = QuranWordAligner.align(
+                displayWords: displayWordsFor(verse),
+                phoneticWords: [for (final w in fullRefWords) w.units],
+              ))
+            : null);
 
     final flags = buildCalibratedAyahFlags(
       eval: eval,
@@ -2438,6 +2488,7 @@ class ReciteController extends ChangeNotifier {
       waslBoundary: waslBoundary,
       phoneticCount: phoneticCount,
       displayWordCount: dispCount,
+      phoneticToDisplayMap: alignMap,
     );
 
     return AyahTakeResult(
@@ -2537,6 +2588,8 @@ class ReciteController extends ChangeNotifier {
     _takeBuf.clear();
     _cancelTimers();
     _isEvaluating = false;
+    _evalProgress = 0.0;
+    _evalStageLabelAr = '';
     _isListening = false;
     _isUsingSampleClip = false;
     _isSpeaking = false;

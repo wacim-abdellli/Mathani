@@ -5,6 +5,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:quranlab_tajweedformer/quranlab_tajweedformer.dart';
 
 import '../../../domain/models/quran_models.dart';
+import '../../../domain/use_cases/quran_word_aligner.dart';
 import '../../../domain/use_cases/tajweed_feedback_engine.dart';
 import '../../../domain/use_cases/tajweed_multihead_audit.dart';
 import '../../../domain/use_cases/tajweed_phoneme_formatter.dart';
@@ -306,6 +307,7 @@ List<AyahFlagInfo> buildCalibratedAyahFlags({
   required bool waslBoundary,
   required int phoneticCount,
   required int displayWordCount,
+  List<int>? phoneticToDisplayMap,
 }) {
   if (mode == ReciteMode.free) return const [];
 
@@ -351,10 +353,11 @@ List<AyahFlagInfo> buildCalibratedAyahFlags({
     final topCls = s.flagged[preset]?.siteClass;
     if (topCls == null) continue;
     final alt = s.classes[topCls];
-    final dIdx = TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
+    final dIdx = QuranWordAligner.mapPhoneticWord(
       s.wordIndex,
-      phoneticCount,
-      displayWordCount,
+      alignment: phoneticToDisplayMap,
+      phoneticCount: phoneticCount,
+      displayCount: displayWordCount,
     );
 
     final winExpAr = s.window.isNotEmpty ? TajweedPhonemeFormatter.formatUnitIds(s.window) : null;
@@ -405,10 +408,11 @@ List<AyahFlagInfo> buildCalibratedAyahFlags({
   for (final wr in eval.words) {
     if (waslBoundary && wr.wordIndex == lastWordIdx) continue;
     if (wr.flagged[wordPreset] != true) continue;
-    final dIdx = TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
+    final dIdx = QuranWordAligner.mapPhoneticWord(
       wr.wordIndex,
-      phoneticCount,
-      displayWordCount,
+      alignment: phoneticToDisplayMap,
+      phoneticCount: phoneticCount,
+      displayCount: displayWordCount,
     );
     if (flagsByDisplayWord.containsKey(dIdx)) continue;
     final cls = wr.siteClass.isNotEmpty ? wr.siteClass : 'word';
@@ -436,10 +440,11 @@ List<AyahFlagInfo> buildCalibratedAyahFlags({
       if (md.flagged[maddPreset] != true) continue;
       final wIdx = md.unitIndex < eval.pathWord.length ? eval.pathWord[md.unitIndex] : 0;
       if (waslBoundary && wIdx == lastWordIdx) continue;
-      final dIdx = TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
+      final dIdx = QuranWordAligner.mapPhoneticWord(
         wIdx,
-        phoneticCount,
-        displayWordCount,
+        alignment: phoneticToDisplayMap,
+        phoneticCount: phoneticCount,
+        displayCount: displayWordCount,
       );
       final ruleId = switch (md.maddClass) {
         'lazim' => 'R187_R188_LAZIM',

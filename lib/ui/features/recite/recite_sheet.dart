@@ -612,7 +612,7 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                 : (hasNoteOnActive ? red : p.textMuted);
 
     final statusText = _ctrl.isEvaluating
-        ? 'جارٍ التحقّق من التلاوة...'
+        ? '${_ctrl.evalStageLabelAr.isNotEmpty ? _ctrl.evalStageLabelAr : 'جارٍ التحقّق من التلاوة...'} (${formatNum((_ctrl.evalProgress * 100).round())}%)'
         : _ctrl.isSpeaking
             ? 'أسمع صوتك الآن...'
             : _ctrl.isListening
@@ -634,18 +634,6 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (_ctrl.isEvaluating)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: ClipRRect(
-                borderRadius: AtlasRadii.pillBorder,
-                child: LinearProgressIndicator(
-                  minHeight: 2.5,
-                  backgroundColor: p.borderSubtle.withValues(alpha: 0.4),
-                  valueColor: AlwaysStoppedAnimation(p.brandPrimary),
-                ),
-              ),
-            ),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [

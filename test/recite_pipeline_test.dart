@@ -612,6 +612,8 @@ void main() {
       expect(ctrl.autoRetryOnNote, isFalse);
       expect(ctrl.handsFreeOnMistake, isTrue);
       expect(ctrl.showLiveMirror, isFalse);
+      expect(ctrl.evalProgress, 0.0);
+      expect(ctrl.evalStageLabelAr, '');
       // Enter self-recite mode to verify exact resume point restores to verse 3 (idx 2).
       ctrl.enterSelfReciteMode();
       expect(ctrl.activeIdx, 2);
