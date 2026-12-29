@@ -612,7 +612,7 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                 : (hasNoteOnActive ? red : p.textMuted);
 
     final statusText = _ctrl.isEvaluating
-        ? 'جارٍ تحليل التلاوة...'
+        ? 'جارٍ التحقّق من التلاوة...'
         : _ctrl.isSpeaking
             ? 'أسمع صوتك الآن...'
             : _ctrl.isListening
@@ -630,6 +630,18 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (_ctrl.isEvaluating)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: ClipRRect(
+                borderRadius: AtlasRadii.pillBorder,
+                child: LinearProgressIndicator(
+                  minHeight: 2.5,
+                  backgroundColor: p.borderSubtle.withValues(alpha: 0.4),
+                  valueColor: AlwaysStoppedAnimation(p.brandPrimary),
+                ),
+              ),
+            ),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -892,18 +904,22 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
   Widget _buildHeroMicFab({required Color red, required bool hasRedNote}) {
     final listening = _ctrl.isListening;
     final evaluating = _ctrl.isEvaluating;
-    final haloScale = listening ? (1.0 + (_ctrl.micLevel * 0.28).clamp(0.06, 0.28)) : 1.0;
+    final haloScale = listening
+        ? (1.0 + (_ctrl.micLevel * 0.26).clamp(0.06, 0.26))
+        : (evaluating ? 1.08 : 1.0);
 
     final circleColor = listening
         ? red
-        : (evaluating ? p.bgElevated : p.brandPrimary);
+        : (evaluating ? p.brandPrimary.withValues(alpha: 0.88) : p.brandPrimary);
     final ringColor = listening
-        ? red.withValues(alpha: 0.24)
-        : (hasRedNote ? red.withValues(alpha: 0.34) : Colors.transparent);
+        ? red.withValues(alpha: 0.22)
+        : (evaluating
+            ? p.brandPrimary.withValues(alpha: 0.16)
+            : (hasRedNote ? red.withValues(alpha: 0.30) : Colors.transparent));
 
     return Semantics(
       button: true,
-      label: listening ? 'إيقاف التسميع' : 'ابدأ التسميع',
+      label: listening ? 'إيقاف التسميع' : (evaluating ? 'جارٍ التحقّق' : 'ابدأ التسميع'),
       child: GestureDetector(
         onTap: evaluating ? null : _ctrl.toggleListen,
         child: SizedBox(
@@ -913,7 +929,7 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
             alignment: Alignment.center,
             children: [
               AnimatedContainer(
-                duration: const Duration(milliseconds: 130),
+                duration: const Duration(milliseconds: 160),
                 width: 64 * haloScale,
                 height: 64 * haloScale,
                 decoration: BoxDecoration(
@@ -922,36 +938,39 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                 ),
               ),
               AnimatedContainer(
-                duration: const Duration(milliseconds: 160),
+                duration: const Duration(milliseconds: 180),
                 width: 62,
                 height: 62,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: circleColor,
                   border: hasRedNote && !listening && !evaluating
-                      ? Border.all(color: red, width: 2.2)
+                      ? Border.all(color: red, width: 2.0)
                       : null,
                   boxShadow: [
                     BoxShadow(
-                      color: (listening ? red : p.brandPrimary).withValues(alpha: evaluating ? 0.0 : 0.28),
+                      color: (listening ? red : p.brandPrimary).withValues(alpha: 0.24),
                       blurRadius: listening ? 18 : 12,
                       offset: const Offset(0, 4),
                     ),
                   ],
                 ),
-                child: evaluating
-                    ? Center(
-                        child: SizedBox(
-                          width: 24,
-                          height: 24,
-                          child: CircularProgressIndicator(strokeWidth: 2.5, color: p.brandAccent),
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 150),
+                  child: evaluating
+                      ? Icon(
+                          Icons.graphic_eq_rounded,
+                          key: const ValueKey('mic-eval'),
+                          size: 27,
+                          color: p.brandPrimaryText.withValues(alpha: 0.92),
+                        )
+                      : Icon(
+                          listening ? Icons.stop_rounded : Icons.mic_rounded,
+                          key: ValueKey(listening ? 'mic-stop' : 'mic-idle'),
+                          size: listening ? 30 : 29,
+                          color: listening ? Colors.white : p.brandPrimaryText,
                         ),
-                      )
-                    : Icon(
-                        listening ? Icons.stop_rounded : Icons.mic_rounded,
-                        size: listening ? 30 : 29,
-                        color: listening ? Colors.white : p.brandPrimaryText,
-                      ),
+                ),
               ),
             ],
           ),
@@ -960,7 +979,7 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
     );
   }
 
-  // ---- Modals: Settings, Unified Surah & Scope Picker, Custom Range ----
+  // ---- Modals: Clean Learner-Focused Settings & Unified Picker ----
 
   Future<void> _openReciteOptionsSheet() async {
     await showModalBottomSheet<void>(
@@ -1016,13 +1035,43 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                     ],
                   ),
                   const SizedBox(height: 14),
+                ],
+                Text('إظهار نص الآية', style: AtlasTypography.caption(p.textSecondary)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final h in ReciteHidePolicy.values)
+                      _chip(h.labelAr, _ctrl.hidePolicy == h, () => _ctrl.setHidePolicy(h)),
+                  ],
+                ),
+                if (!_ctrl.isSelfReciteMode) ...[
+                  if (_ctrl.mode != ReciteMode.free) ...[
+                    const SizedBox(height: 14),
+                    Text('حساسية الفحص', style: AtlasTypography.caption(p.textSecondary)),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        _chip('متشدّد', _ctrl.tajweedPreset == 'strict',
+                            () => _ctrl.setTajweedPreset('strict')),
+                        _chip('متوازن', _ctrl.tajweedPreset == 'balanced',
+                            () => _ctrl.setTajweedPreset('balanced')),
+                        _chip('حسّاس', _ctrl.tajweedPreset == 'sensitive',
+                            () => _ctrl.setTajweedPreset('sensitive')),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 14),
                   Text('أسلوب التقدّم', style: AtlasTypography.caption(p.textSecondary)),
                   const SizedBox(height: 6),
                   Row(
                     children: [
                       Expanded(
                         child: _optionButton(
-                          'توقّف عند الخطأ (مُوصى به)',
+                          'توقّف عند الخطأ',
                           _ctrl.flow == ReciteFlow.pauseOnNote,
                           () => _ctrl.setFlow(ReciteFlow.pauseOnNote),
                         ),
@@ -1038,7 +1087,7 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                     ],
                   ),
                   const SizedBox(height: 14),
-                  Text('سرعة الانتقال بعد نهاية الآية', style: AtlasTypography.caption(p.textSecondary)),
+                  Text('سرعة الفحص بعد التوقّف', style: AtlasTypography.caption(p.textSecondary)),
                   const SizedBox(height: 6),
                   Wrap(
                     spacing: 6,
@@ -1048,101 +1097,62 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                         _chip(r.labelAr, _ctrl.rhythm == r, () => _ctrl.setRhythm(r)),
                     ],
                   ),
-                  const SizedBox(height: 14),
-                ],
-                Text('إظهار نص الآية', style: AtlasTypography.caption(p.textSecondary)),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final h in ReciteHidePolicy.values)
-                      _chip(h.labelAr, _ctrl.hidePolicy == h, () => _ctrl.setHidePolicy(h)),
+                  if (_ctrl.mode == ReciteMode.tajweed) ...[
+                    const SizedBox(height: 8),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('فحص القلقلة (تجريبي)',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                      value: _ctrl.optInQalqalah,
+                      onChanged: _ctrl.setOptInQalqalah,
+                    ),
                   ],
-                ),
-                if (_ctrl.mode != ReciteMode.free && !_ctrl.isSelfReciteMode) ...[
-                  const SizedBox(height: 14),
-                  Text('حساسية الفحص', style: AtlasTypography.caption(p.textSecondary)),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      _chip('متشدّد (الأقل خطأً)', _ctrl.tajweedPreset == 'strict',
-                          () => _ctrl.setTajweedPreset('strict')),
-                      _chip('متوازن', _ctrl.tajweedPreset == 'balanced',
-                          () => _ctrl.setTajweedPreset('balanced')),
-                      _chip('حسّاس', _ctrl.tajweedPreset == 'sensitive',
-                          () => _ctrl.setTajweedPreset('sensitive')),
-                    ],
-                  ),
-                ],
-                if (_ctrl.mode == ReciteMode.tajweed && !_ctrl.isSelfReciteMode) ...[
+                  const Divider(height: 22),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('فحص القلقلة (تجريبي — غير مُتحقَّق بعد)',
-                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                    value: _ctrl.optInQalqalah,
-                    onChanged: _ctrl.setOptInQalqalah,
+                    title: const Text('دليل أحكام الآية',
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                    subtitle: const Text('يعرض المدود والقلقلة والغنّة للتعلّم فقط',
+                        style: TextStyle(fontSize: 11)),
+                    value: _ctrl.showTajweedGuide,
+                    onChanged: _ctrl.setShowTajweedGuide,
                   ),
                 ],
-                const Divider(height: 22),
-                if (_ctrl.hasResumeProgress)
+                if (_ctrl.hasResumeProgress) ...[
+                  if (_ctrl.isSelfReciteMode) const Divider(height: 22),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: Icon(Icons.replay_rounded, color: TajweedColors.mistakeRed(p)),
-                    title: const Text('البدء من الآية الأولى', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                    title: const Text('البدء من الآية الأولى',
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
                     onTap: () {
                       Navigator.pop(ctx);
                       _ctrl.resetSession();
                     },
                   ),
-                if (!_ctrl.isSelfReciteMode) ...[
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('إظهار السماع المباشر أثناء التلاوة',
-                        style: TextStyle(fontSize: 13)),
-                    value: _ctrl.showLiveMirror,
-                    onChanged: _ctrl.setShowLiveMirror,
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('إظهار دليل أحكام الآية (مدود، قلقلة، غنّة، تفخيم)',
-                        style: TextStyle(fontSize: 13)),
-                    value: _ctrl.showTajweedGuide,
-                    onChanged: _ctrl.setShowTajweedGuide,
-                  ),
+                ],
+                if (!_ctrl.isSelfReciteMode)
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: Icon(Icons.volunteer_activism_outlined, color: p.brandAccent),
-                    title: const Text('إعدادات مشاركة التلاوات', style: TextStyle(fontSize: 13.5)),
+                    title: const Text('إعدادات مشاركة التلاوات',
+                        style: TextStyle(fontSize: 13.5)),
                     onTap: () {
                       Navigator.pop(ctx);
                       unawaited(_ctrl.openSharingSettings());
                     },
                   ),
+                if (kDebugMode && !_ctrl.isSelfReciteMode)
                   ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.bug_report_outlined, color: p.textMuted),
-                    title: Text(_ctrl.showDiagnostics ? 'إخفاء التشخيص' : 'عرض التشخيص',
-                        style: const TextStyle(fontSize: 13.5)),
+                    leading: Icon(Icons.graphic_eq_rounded, color: p.textMuted),
+                    title: const Text('تشغيل عيّنة صوتية (debug)',
+                        style: TextStyle(fontSize: 12.5)),
                     onTap: () {
                       Navigator.pop(ctx);
-                      _ctrl.toggleDiagnostics();
+                      unawaited(_ctrl.runSampleClip());
                     },
                   ),
-                  if (kDebugMode)
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(Icons.graphic_eq_rounded, color: p.brandPrimary),
-                      title: const Text('تشغيل عيّنة صوتية (debug)',
-                          style: TextStyle(fontSize: 13.5)),
-                      onTap: () {
-                        Navigator.pop(ctx);
-                        unawaited(_ctrl.runSampleClip());
-                      },
-                    ),
-                ],
               ],
             ),
           ),
