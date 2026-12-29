@@ -313,6 +313,15 @@ class _TreeStudyScreenState extends State<TreeStudyScreen> {
       _isScrolledDown = false;
       _highlightedVerse = null;
     }
+    if (vm.pendingJumpVerse != null && !vm.loadingVerses && vm.verses.isNotEmpty) {
+      final targetVerse = vm.consumePendingJumpVerse()!;
+      _resumeBannerDismissed = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _jumpToVerse(targetVerse, switchToMode: MapViewMode.tree);
+        }
+      });
+    }
     final savedPos = vm.readingPositionFor(vm.activeSurah.surahNumber);
     final showResumeBanner = !_resumeBannerDismissed &&
         !_isScrolledDown &&

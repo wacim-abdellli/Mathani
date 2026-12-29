@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../../data/services/canonical_asset_service.dart';
 import '../../../domain/models/quran_models.dart';
@@ -9,6 +10,7 @@ import '../../core/design_system/atlas_tokens.dart';
 import '../../core/design_system/atlas_typography.dart';
 import '../../core/theme.dart';
 import '../../core/widgets/ayah_rosette.dart';
+import '../../core/widgets/verse_study_sheet.dart';
 import '../app_shell/view_models/app_view_model.dart';
 
 /// Thematic Quran Explorer («مواضيع السور والنداءات»):
@@ -89,6 +91,58 @@ class _ThematicAtlasScreenState extends State<ThematicAtlasScreen> {
       for (final item in base)
         if (ThematicAtlasCatalog.matchesQuery(item, q)) item,
     ];
+  }
+
+  Future<void> _openVerseTafsir(CanonicalVerse verse, ThematicSwatch sw) async {
+    HapticFeedback.mediumImpact();
+    final spec = await vm.ensureTreeLoaded(verse.surahNumber);
+    if (!mounted || spec == null) return;
+    final surahVerses = [
+      for (final item in _indexed)
+        if (item.verse.surahNumber == verse.surahNumber) item.verse,
+    ];
+    await showVerseStudySheet(
+      context: context,
+      spec: spec,
+      verse: verse,
+      allVerses: surahVerses.isEmpty ? null : surahVerses,
+      isWarsh: vm.isWarsh,
+      riwaya: vm.riwaya,
+      palette: p,
+      swatch: sw,
+      isPlaying: vm.playingVerse == verse.verseNumber && vm.activeSurah.surahNumber == verse.surahNumber,
+      isHiddenInTree: false,
+      isBookmarked: vm.isBookmarked(verse.surahNumber, verse.verseNumber),
+      initialTafsir: vm.defaultTafsir,
+      onPlayToggle: () {
+        if (vm.activeSurah.surahNumber == verse.surahNumber) {
+          vm.playVerse(verse.verseNumber);
+        } else {
+          Navigator.pop(context);
+          Navigator.pop(context);
+          vm.openSurahByNumber(
+            verse.surahNumber,
+            mode: MapViewMode.tree,
+            focusVerse: verse.verseNumber,
+          ).then((ok) {
+            if (ok) vm.playVerse(verse.verseNumber);
+          });
+        }
+      },
+      onRevealOrFocus: () {
+        Navigator.pop(context); // close tafsir sheet
+        Navigator.pop(context); // close atlas screen
+        vm.openSurahByNumber(
+          verse.surahNumber,
+          mode: MapViewMode.tree,
+          focusVerse: verse.verseNumber,
+        );
+      },
+      onToggleBookmark: () => vm.toggleBookmark(
+        surahNumber: verse.surahNumber,
+        verseNumber: verse.verseNumber,
+      ),
+    );
   }
 
   void _selectGroup(ThematicAtlasGroup g) {
@@ -300,8 +354,13 @@ class _ThematicAtlasScreenState extends State<ThematicAtlasScreen> {
                               borderColor: sw.stroke.withValues(alpha: 0.45),
                               onTap: () {
                                 Navigator.pop(context);
-                                vm.openSurahByNumber(v.surahNumber, focusVerse: v.verseNumber);
+                                vm.openSurahByNumber(
+                                  v.surahNumber,
+                                  mode: MapViewMode.tree,
+                                  focusVerse: v.verseNumber,
+                                );
                               },
+                              onLongPress: () => _openVerseTafsir(v, sw),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
@@ -321,9 +380,9 @@ class _ThematicAtlasScreenState extends State<ThematicAtlasScreen> {
                                       ),
                                       const Spacer(),
                                       Text(
-                                        'افتح في الشجرة',
+                                        'اضغط للشجرة • مطوّلاً للتفسير',
                                         style: TextStyle(
-                                          fontSize: 10.5,
+                                          fontSize: 10.0,
                                           color: p.textMuted,
                                           fontWeight: FontWeight.w600,
                                         ),

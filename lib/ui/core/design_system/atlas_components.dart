@@ -19,6 +19,7 @@ class AtlasSurfaceCard extends StatelessWidget {
     this.borderColor,
     this.borderWidth = 1.1,
     this.onTap,
+    this.onLongPress,
     this.shadowTint,
   });
 
@@ -32,6 +33,7 @@ class AtlasSurfaceCard extends StatelessWidget {
   final Color? borderColor;
   final double borderWidth;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
   final Color? shadowTint;
 
   @override
@@ -49,7 +51,7 @@ class AtlasSurfaceCard extends StatelessWidget {
       child: child,
     );
 
-    final wrapped = onTap == null
+    final wrapped = (onTap == null && onLongPress == null)
         ? box
         : Material(
             color: Colors.transparent,
@@ -57,6 +59,7 @@ class AtlasSurfaceCard extends StatelessWidget {
             child: InkWell(
               borderRadius: radius,
               onTap: onTap,
+              onLongPress: onLongPress,
               child: box,
             ),
           );

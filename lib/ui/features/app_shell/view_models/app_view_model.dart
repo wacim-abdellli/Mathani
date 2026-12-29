@@ -84,6 +84,13 @@ class AppViewModel extends ChangeNotifier {
   List<CanonicalVerse> remoteSearchVerses = [];
   SurahTreeSpec activeSurah = kSurah78Tree;
   String? focusBranchId;
+  int? pendingJumpVerse;
+
+  int? consumePendingJumpVerse() {
+    final v = pendingJumpVerse;
+    pendingJumpVerse = null;
+    return v;
+  }
   int lastSurahNumber = 78;
   String? lastBranchId;
   String searchQuery = '';
@@ -979,6 +986,7 @@ class AppViewModel extends ChangeNotifier {
     stopAudio();
     inMap = false;
     focusBranchId = null;
+    pendingJumpVerse = null;
     tabIndex = idx;
     notifyListeners();
   }
@@ -1012,6 +1020,7 @@ class AppViewModel extends ChangeNotifier {
       mode: mode,
       initialHideMode: initialHideMode,
       focusBranch: targetBranch,
+      focusVerse: focusVerse,
     );
     return true;
   }
@@ -1021,6 +1030,7 @@ class AppViewModel extends ChangeNotifier {
     MapViewMode mode = MapViewMode.tree,
     TreeHideMode initialHideMode = TreeHideMode.full,
     String? focusBranch,
+    int? focusVerse,
   }) {
     stopAudio();
     _upsertTreeSpec(spec);
@@ -1028,6 +1038,7 @@ class AppViewModel extends ChangeNotifier {
     viewMode = mode;
     hideMode = initialHideMode;
     focusBranchId = focusBranch;
+    pendingJumpVerse = focusVerse;
     revealedVerses.clear();
     revealedClozeWords.clear();
     peekCount = 0;
@@ -1060,6 +1071,7 @@ class AppViewModel extends ChangeNotifier {
   void closeMap() {
     flushReadingPosition();
     stopAudio();
+    pendingJumpVerse = null;
     inMap = false;
     focusBranchId = null;
     notifyListeners();
