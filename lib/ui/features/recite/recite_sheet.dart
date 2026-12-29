@@ -616,7 +616,11 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
         : _ctrl.isSpeaking
             ? 'أسمع صوتك الآن...'
             : _ctrl.isListening
-                ? (_ctrl.calmHintAr ?? 'استمع إليك — اضغط إيقاف متى أردت')
+                ? (hasNoteOnActive
+                    ? (_ctrl.hasMidAyahResume
+                        ? 'الميكروفون يستمع — أعد من الكلمة ${formatNum(_ctrl.ayahResumeDisplayWord + 1)} مباشرة'
+                        : 'الميكروفون يستمع — أعد الآية مباشرة')
+                    : (_ctrl.calmHintAr ?? 'الميكروفون جاهز — ابدأ التلاوة في أي وقت'))
                 : hasNoteOnActive
                     ? (_ctrl.hasMidAyahResume
                         ? 'اضغط الميكروفون وأكمل من الكلمة ${formatNum(_ctrl.ayahResumeDisplayWord + 1)}'
@@ -703,13 +707,59 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
             ),
           ],
           if (hasLiveMirror) ...[
-            const SizedBox(height: 4),
-            Text(
-              '${_ctrl.settledArabic} ${_ctrl.tailArabic}'.trim(),
-              textDirection: TextDirection.rtl,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12.2, color: p.textSecondary),
+            const SizedBox(height: 6),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              decoration: BoxDecoration(
+                color: p.bgElevated.withValues(alpha: p.isDark ? 0.65 : 0.90),
+                borderRadius: AtlasRadii.mdBorder,
+                border: Border.all(color: p.borderSubtle.withValues(alpha: 0.7)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.graphic_eq_rounded,
+                    size: 14,
+                    color: _ctrl.isSpeaking ? green : p.textMuted,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: RichText(
+                      textDirection: TextDirection.rtl,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      text: TextSpan(
+                        children: [
+                          if (_ctrl.settledArabic.isNotEmpty)
+                            TextSpan(
+                              text: _ctrl.tailArabic.isNotEmpty
+                                  ? '${_ctrl.settledArabic} '
+                                  : _ctrl.settledArabic,
+                              style: TextStyle(
+                                fontSize: 12.8,
+                                fontWeight: FontWeight.w700,
+                                color: p.textPrimary,
+                                height: 1.45,
+                              ),
+                            ),
+                          if (_ctrl.tailArabic.isNotEmpty)
+                            TextSpan(
+                              text: _ctrl.tailArabic,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                                color: p.textSecondary,
+                                height: 1.45,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
         ],
@@ -1108,6 +1158,24 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                     ),
                   ],
                   const Divider(height: 22),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('استمرار الميكروفون بعد الخطأ',
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                    subtitle: const Text('إعادة التلاوة مباشرة دون الضغط على الزر مجددًا',
+                        style: TextStyle(fontSize: 11)),
+                    value: _ctrl.handsFreeOnMistake,
+                    onChanged: _ctrl.setHandsFreeOnMistake,
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('عرض ما يسمعه الميكروفون',
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                    subtitle: const Text('إظهار النص الصوتي المسموع لحظيًا أثناء التلاوة',
+                        style: TextStyle(fontSize: 11)),
+                    value: _ctrl.showLiveMirror,
+                    onChanged: _ctrl.setShowLiveMirror,
+                  ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('دليل أحكام الآية',

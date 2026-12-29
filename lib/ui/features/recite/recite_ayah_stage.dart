@@ -418,7 +418,7 @@ class ReciteAyahStage extends StatelessWidget {
                     final label = f.isMadd && f.measuredCount != null
                         ? '${f.maddClassLabelAr ?? f.labelAr} • ${formatNum(f.measuredCount!)} حركات'
                         : (f.expectedArabic != null && f.heardArabic != null
-                            ? '${f.expectedArabic} ← ${f.heardArabic}'
+                            ? 'المتوقّع: ${f.expectedArabic} • المسموع: ${f.heardArabic}'
                             : '${f.shortTagAr} • كلمة ${formatNum(f.displayWordIndex + 1)}');
                     return InkWell(
                       borderRadius: AtlasRadii.pillBorder,
@@ -458,7 +458,36 @@ class ReciteAyahStage extends StatelessWidget {
               ),
             ),
           ],
-          if (ctrl.hasMidAyahResume) ...[
+          if (ctrl.isListening && ctrl.pausedOnNote) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: green.withValues(alpha: p.isDark ? 0.18 : 0.10),
+                borderRadius: AtlasRadii.pillBorder,
+                border: Border.all(color: green.withValues(alpha: 0.45)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(shape: BoxShape.circle, color: green),
+                  ),
+                  const SizedBox(width: 7),
+                  Flexible(
+                    child: Text(
+                      ctrl.hasMidAyahResume
+                          ? 'الميكروفون يستمع — أكمل من الكلمة ${formatNum(ctrl.ayahResumeDisplayWord + 1)} مباشرة'
+                          : 'الميكروفون يستمع — أعد الآن مباشرة',
+                      style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w800, color: green),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ] else if (ctrl.hasMidAyahResume) ...[
             const SizedBox(height: 8),
             Text(
               'تقدّمك محفوظ — اضغط الميكروفون وأكمل من الكلمة ${formatNum(ctrl.ayahResumeDisplayWord + 1)}',

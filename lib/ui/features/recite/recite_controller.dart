@@ -83,6 +83,8 @@ class ReciteController extends ChangeNotifier {
   Timer? _midAyahHelpTimer;
   Timer? _autoPauseTimer;
   Timer? _autoRetryTimer;
+  Timer? _endpointTimer;
+  Timer? _deadSilenceTimer;
 
   // ---- Publicly readable state ----
   SurahTreeSpec _currentSpec;
@@ -109,9 +111,10 @@ class ReciteController extends ChangeNotifier {
   ReciteHidePolicy _hidePolicy = ReciteHidePolicy.revealSettled;
   String _tajweedPreset = 'strict';
   bool _optInQalqalah = false;
+  bool _handsFreeOnMistake = true;
   bool _autoRetryOnNote = false;
   bool _autoRetryActive = false;
-  bool _showLiveMirror = false;
+  bool _showLiveMirror = true;
   bool _showTajweedGuide = false;
   bool _showRawPhonetics = false;
   bool _showDiagnostics = false;
@@ -140,6 +143,10 @@ class ReciteController extends ChangeNotifier {
   int _lastSpeechEndMs = 0;
   int? _openingEndMs;
   int? _restartStartMs;
+  int? _ayahStartMs;
+  int? _firstMeaningfulTokenMs;
+  int _lastMeaningfulTokenCount = 0;
+  DateTime? _lastTokenProgressAt;
 
   // Live Arabic phonetic output (tucked behind optional toggle for clean UI)
   String _settledArabic = '';
@@ -210,6 +217,7 @@ class ReciteController extends ChangeNotifier {
   ReciteHidePolicy get hidePolicy => _hidePolicy;
   String get tajweedPreset => _tajweedPreset;
   bool get optInQalqalah => _optInQalqalah;
+  bool get handsFreeOnMistake => _handsFreeOnMistake;
   bool get autoRetryOnNote => _autoRetryOnNote;
   bool get autoRetryActive => _autoRetryActive;
   bool get showLiveMirror => _showLiveMirror;
@@ -570,6 +578,11 @@ class ReciteController extends ChangeNotifier {
 
   void setOptInQalqalah(bool enabled) {
     _optInQalqalah = enabled;
+    _safeNotify();
+  }
+
+  void setHandsFreeOnMistake(bool enabled) {
+    _handsFreeOnMistake = enabled;
     _safeNotify();
   }
 
@@ -946,6 +959,18 @@ class ReciteController extends ChangeNotifier {
         _activeIdx++;
         _clearActiveAyahSpanProgress();
         _saveResumePoint();
+        if (_isListening && !_isUsingSampleClip && !_isEvaluating) {
+          _handoffQueue.clear();
+          _takeBuf.clear();
+          _settledArabic = '';
+          _tailArabic = '';
+          _lastHeardArabic = '';
+          _liveSettledRevealCount = 0;
+          _liveCursorDisplayIdx = 0;
+          _calmHintAr = null;
+          _resetStuckTimer();
+          unawaited(_openFreshPushSession());
+        }
       }
     }
     if (isSessionFinished) {
@@ -1173,10 +1198,18 @@ class ReciteController extends ChangeNotifier {
 
   Future<void> _openFreshPushSession({List<Int16List>? seedSamples}) async {
     final epoch = ++_takeEpoch;
+    _endpointTimer?.cancel();
+    _endpointTimer = null;
+    _deadSilenceTimer?.cancel();
+    _deadSilenceTimer = null;
     _sawSpeechInTake = false;
     _lastSpeechEndMs = 0;
     _openingEndMs = null;
     _restartStartMs = null;
+    _ayahStartMs = null;
+    _firstMeaningfulTokenMs = null;
+    _lastMeaningfulTokenCount = 0;
+    _lastTokenProgressAt = null;
     _isOpening = false;
     _lastPlace = null;
     _lastTokens = const [];
@@ -1194,12 +1227,51 @@ class ReciteController extends ChangeNotifier {
     _currentSession = session;
     _attachSessionStreams(session, epoch);
 
+    // Silently recycle the push session during prolonged pure silence so the
+    // buffer stays fresh & snappy whenever the learner finally starts reciting.
+    _deadSilenceTimer = Timer.periodic(const Duration(seconds: 12), (_) {
+      unawaited(_recycleDeadSilenceIfIdle(epoch));
+    });
+
     if (seedSamples != null && seedSamples.isNotEmpty) {
       for (final chunk in seedSamples) {
         if (chunk.isEmpty) continue;
         _takeBuf.add(chunk);
         unawaited(session.pushInt16(chunk).catchError((Object _) {}));
       }
+    }
+  }
+
+  Future<void> _recycleDeadSilenceIfIdle(int epoch) async {
+    if (_disposed ||
+        !_isListening ||
+        _isEvaluating ||
+        _isUsingSampleClip ||
+        _sawSpeechInTake ||
+        _lastMeaningfulTokenCount > 0 ||
+        epoch != _takeEpoch ||
+        _takeBuf.totalMs < 11500) {
+      return;
+    }
+    _endpointTimer?.cancel();
+    _endpointTimer = null;
+    _deadSilenceTimer?.cancel();
+    _deadSilenceTimer = null;
+    final stale = _currentSession;
+    _currentSession = null;
+    _takeEpoch++;
+    await _chunkSub?.cancel();
+    await _eventSub?.cancel();
+    _chunkSub = null;
+    _eventSub = null;
+    await stale?.cancel().catchError((Object _) {});
+    if (_disposed || !_isListening || _isEvaluating || _isUsingSampleClip) return;
+    _takeBuf.clear();
+    _handoffQueue.clear();
+    try {
+      await _openFreshPushSession();
+    } catch (_) {
+      _finishStopped(calmHint: 'توقّف الاستماع. اضغط «ابدأ التسميع» للمتابعة.');
     }
   }
 
@@ -1222,6 +1294,7 @@ class ReciteController extends ChangeNotifier {
       } else if (ev is TajweedSpeechEnded) {
         _isSpeaking = false;
         _resetStuckTimer();
+        _scheduleEndpointCheck(epoch, _takeBuf.totalMs, false);
         _safeNotify();
       } else if (ev is TajweedInterrupted) {
         _isPaused = true;
@@ -1258,6 +1331,18 @@ class ReciteController extends ChangeNotifier {
       if (_showMidAyahRescue) _showMidAyahRescue = false;
     }
     _lastTokens = decoded.tokens;
+
+    var meaningfulCount = 0;
+    for (final tok in decoded.tokens) {
+      if (tok.id >= 2 && tok.id <= TajweedPhonemeFormatter.longUuId) {
+        meaningfulCount++;
+        _firstMeaningfulTokenMs ??= tok.firstMs;
+      }
+    }
+    if (meaningfulCount > _lastMeaningfulTokenCount) {
+      _lastMeaningfulTokenCount = meaningfulCount;
+      _lastTokenProgressAt = DateTime.now();
+    }
 
     final verse = activeVerse;
     var nextSettledReveal = _liveSettledRevealCount;
@@ -1303,6 +1388,10 @@ class ReciteController extends ChangeNotifier {
           place.restartTokenIdx! < decoded.tokens.length) {
         _restartStartMs = decoded.tokens[place.restartTokenIdx!].firstMs;
       }
+      if (place.ayahStartTokenIdx != null &&
+          place.ayahStartTokenIdx! < decoded.tokens.length) {
+        _ayahStartMs = decoded.tokens[place.ayahStartTokenIdx!].firstMs;
+      }
 
       switch (place.status) {
         case PlaceStatus.opening:
@@ -1313,9 +1402,15 @@ class ReciteController extends ChangeNotifier {
           break;
         case PlaceStatus.inAyah:
           nextOpening = false;
-          nextCalmHint = place.restartTokenIdx != null
-              ? 'رصدتُ إعادة نظيفة من بداية الآية — واصل بهدوء.'
-              : null;
+          if (place.isUnmatchedSpeech) {
+            nextCalmHint = 'جارٍ التقاط التلاوة للتحقّق...';
+          } else {
+            nextCalmHint = place.restartTokenIdx != null
+                ? 'رصدتُ إعادة نظيفة من بداية الآية — واصل بهدوء.'
+                : (place.ayahStartTokenIdx != null
+                    ? 'تم التقاط بداية الآية — واصل بهدوء.'
+                    : null);
+          }
           // True word-by-word reveal using strictly settled, matched words!
           final mappedSettled = place.settledFollowedWordCount == 0
               ? 0
@@ -1338,7 +1433,7 @@ class ReciteController extends ChangeNotifier {
           );
           break;
         case PlaceStatus.noise:
-          nextCalmHint = 'لم ألتقط تلاوة واضحة — اقترب قليلًا من الميكروفون.';
+          nextCalmHint = 'صوت غير تلاوة — في انتظار بداية الآية ${formatNum(verse.verseNumber)}';
           break;
         case PlaceStatus.readyForNextAyah:
           nextOpening = false;
@@ -1357,11 +1452,38 @@ class ReciteController extends ChangeNotifier {
     }
 
     // Format live Arabic stream (always neutral while speaking — zero live flags!).
+    var displayStartTok = 0;
+    if (place != null) {
+      if (place.ayahStartTokenIdx != null && place.ayahStartTokenIdx! > displayStartTok) {
+        displayStartTok = place.ayahStartTokenIdx!;
+      }
+      if (place.restartTokenIdx != null && place.restartTokenIdx! > displayStartTok) {
+        displayStartTok = place.restartTokenIdx!;
+      }
+      if (place.openingEndTokenIdx != null && place.openingEndTokenIdx! > displayStartTok) {
+        displayStartTok = place.openingEndTokenIdx!;
+      }
+    }
+    displayStartTok = displayStartTok.clamp(0, decoded.tokens.length);
+    final displayTokens =
+        displayStartTok > 0 ? decoded.tokens.sublist(displayStartTok) : decoded.tokens;
+    final adjustedSettled = (decoded.settled - displayStartTok).clamp(0, displayTokens.length);
+    final adjustedBreaks = <int>{};
+    if (place != null &&
+        !place.isUnmatchedSpeech &&
+        (place.status == PlaceStatus.inAyah ||
+            place.status == PlaceStatus.opening ||
+            place.status == PlaceStatus.readyForNextAyah)) {
+      for (final idx in place.wordBreakTokenIndices) {
+        if (idx > displayStartTok) adjustedBreaks.add(idx - displayStartTok);
+      }
+    }
+
     final liveFormatted = TajweedPhonemeFormatter.formatTokens(
-      decoded.tokens,
-      settledCount: decoded.settled,
+      displayTokens,
+      settledCount: adjustedSettled,
       wordBarTokenId: _tf.model?.tokens.wordBar ?? TajweedPhonemeFormatter.wordBarId,
-      wordBreakTokenIndices: place?.wordBreakTokenIndices ?? const {},
+      wordBreakTokenIndices: adjustedBreaks,
     );
     if (liveFormatted.full.isNotEmpty) {
       _lastHeardArabic = liveFormatted.full;
@@ -1402,82 +1524,193 @@ class ReciteController extends ChangeNotifier {
       return;
     }
 
-    // 3. Natural post-ayah pause OR mid-ayah phrase check (never forces a
-    //    learner to finish a long ayah just to discover a mistake!).
+    // 3. Wall-clock auto-endpointing (handles silence, chatter flush,
+    //    noisy-room VAD flicker, mid-ayah phrase pauses & wrong-ayah takes).
+    _scheduleEndpointCheck(epoch, chunk.endMs, chunk.speech);
+  }
+
+  void _scheduleEndpointCheck(int epoch, int nowMs, bool isSpeech) {
+    _endpointTimer?.cancel();
+    _endpointTimer = null;
+
     final pauseTarget = _rhythm.postAyahSilenceMs;
-    if (pauseTarget != null && _sawSpeechInTake && !chunk.speech) {
-      final silenceMs = chunk.endMs - _lastSpeechEndMs;
-      final ayahTrack = _placeFollower != null && _activeIdx < _placeFollower!.ayahs.length
-          ? _placeFollower!.ayahs[_activeIdx]
-          : null;
-      final phCount = ayahTrack?.wordCount ?? 0;
-      final startPh = _ayahResumePhoneticWord.clamp(0, math.max(0, phCount - 1)).toInt();
-      final wordsCoveredInTake = place.followedWordCount - startPh;
-      final remainingWords = phCount - startPh;
-      final coveredMost = phCount > 0 &&
-          (remainingWords <= 2
-              ? place.followedWordCount >= phCount
-              : wordsCoveredInTake >= (remainingWords * 0.70).ceil());
-      final spokenNonMatching = decoded.tokens.length >= 6 &&
-          (place.followedWordCount == 0 ||
-              (phCount >= 3 && wordsCoveredInTake <= 0));
-      final readyByEnd = place.reachedEnd && silenceMs >= pauseTarget;
-      final readyByPause = coveredMost && silenceMs >= (pauseTarget < 1100 ? 1100 : pauseTarget);
-      final readyByNonMatchingPause = spokenNonMatching && silenceMs >= 1500;
+    if (pauseTarget == null ||
+        _isUsingSampleClip ||
+        !_isListening ||
+        _isEvaluating ||
+        epoch != _takeEpoch) {
+      return;
+    }
 
-      // Mid-ayah phrase pause: check cleanly right where the learner paused!
-      bool readyByMidAyahPhrase = false;
-      int? midEndPh;
-      if (!readyByEnd &&
-          !readyByPause &&
-          !readyByNonMatchingPause &&
-          phCount >= 6 &&
-          !place.reachedEnd &&
-          ayahTrack != null &&
-          verse != null) {
-        final lastMatchedPh = (place.followedWordCount - 1).clamp(startPh, phCount - 1).toInt();
-        final stoppable = ayahTrack.words[lastMatchedPh].stoppableAfter;
-        final dispWords = displayWordsFor(verse);
-        final dispIdx = TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
-          lastMatchedPh,
-          phCount,
-          dispWords.length,
-        );
-        final isWaqf =
-            dispIdx < dispWords.length && TajweedPhonemeFormatter.endsWithPauseMark(dispWords[dispIdx]);
-        final phrasePauseMs = isWaqf ? 850 : 1150;
+    final place = _lastPlace;
+    final verse = activeVerse;
+    final ayahTrack = _placeFollower != null && _activeIdx < _placeFollower!.ayahs.length
+        ? _placeFollower!.ayahs[_activeIdx]
+        : null;
+    final phCount = ayahTrack?.wordCount ?? 0;
+    final startPh = _ayahResumePhoneticWord.clamp(0, math.max(0, phCount - 1)).toInt();
+    final wordsCoveredInTake = (place?.followedWordCount ?? 0) - startPh;
+    final remainingWords = phCount - startPh;
+    final coveredMost = phCount > 0 &&
+        place != null &&
+        !place.isUnmatchedSpeech &&
+        (remainingWords <= 2
+            ? place.followedWordCount >= phCount
+            : wordsCoveredInTake >= (remainingWords * 0.70).ceil());
 
-        if (wordsCoveredInTake >= 1 && place.trailingUnmatchedTokens >= 3 && silenceMs >= 1050) {
-          readyByMidAyahPhrase = true;
-          midEndPh = (lastMatchedPh + 1).clamp(startPh, phCount - 1).toInt();
-        } else if (wordsCoveredInTake >= 2 && stoppable && silenceMs >= phrasePauseMs) {
-          readyByMidAyahPhrase = true;
-          midEndPh = lastMatchedPh;
-        }
-      }
+    final isNoise = place?.status == PlaceStatus.noise;
+    final isUnmatched = place?.isUnmatchedSpeech == true ||
+        (_lastMeaningfulTokenCount >= 6 &&
+            ((place?.followedWordCount ?? 0) == 0 || (phCount >= 3 && wordsCoveredInTake <= 0)));
+    final isStrayGarbage = _lastMeaningfulTokenCount > 0 &&
+        _lastMeaningfulTokenCount < 6 &&
+        !(place?.reachedEnd ?? false) &&
+        wordsCoveredInTake == 0 &&
+        !isNoise;
 
-      if (readyByMidAyahPhrase && midEndPh != null) {
-        unawaited(_commitAyahTake(
-          epoch: epoch,
-          waslSplitMs: null,
-          continueHandsFree: true,
-          isManualStop: false,
-          evalStartWordIdx: startPh,
-          evalEndWordIdx: midEndPh,
-          isMidAyahPhrase: midEndPh < phCount - 1,
-        ));
-      } else if (readyByEnd || readyByPause || readyByNonMatchingPause) {
-        unawaited(_commitAyahTake(
-          epoch: epoch,
-          waslSplitMs: null,
-          continueHandsFree: true,
-          isManualStop: false,
-          evalStartWordIdx: _ayahResumePhoneticWord,
-          evalEndWordIdx: null,
-          isMidAyahPhrase: false,
-        ));
+    String? action;
+    int targetSilenceMs = pauseTarget;
+    int? midEndPh;
+
+    if (place?.reachedEnd == true) {
+      action = 'full';
+      targetSilenceMs = pauseTarget;
+    } else if (coveredMost) {
+      action = 'full';
+      targetSilenceMs = math.max(950, pauseTarget);
+    } else if (place != null &&
+        !place.isUnmatchedSpeech &&
+        phCount >= 6 &&
+        !place.reachedEnd &&
+        ayahTrack != null &&
+        verse != null) {
+      final lastMatchedPh = (place.followedWordCount - 1).clamp(startPh, phCount - 1).toInt();
+      final stoppable = ayahTrack.words[lastMatchedPh].stoppableAfter;
+      final dispWords = displayWordsFor(verse);
+      final dispIdx = TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
+        lastMatchedPh,
+        phCount,
+        dispWords.length,
+      );
+      final isWaqf =
+          dispIdx < dispWords.length && TajweedPhonemeFormatter.endsWithPauseMark(dispWords[dispIdx]);
+      final phrasePauseMs = isWaqf ? 850 : 1150;
+
+      if (wordsCoveredInTake >= 1 && place.trailingUnmatchedTokens >= 3) {
+        action = 'mid';
+        targetSilenceMs = 1050;
+        midEndPh = (lastMatchedPh + 1).clamp(startPh, phCount - 1).toInt();
+      } else if (wordsCoveredInTake >= 2 && stoppable) {
+        action = 'mid';
+        targetSilenceMs = phrasePauseMs;
+        midEndPh = lastMatchedPh;
       }
     }
+
+    if (action == null) {
+      if (isNoise) {
+        action = 'flush_noise';
+        targetSilenceMs = 1100;
+      } else if (isUnmatched) {
+        action = 'full';
+        targetSilenceMs = 1400;
+      } else if (isStrayGarbage) {
+        action = 'flush_noise';
+        targetSilenceMs = 2200;
+      }
+    }
+
+    if (action == null) return;
+
+    final int delayMs;
+    if (!isSpeech) {
+      final alreadySilentMs = _lastSpeechEndMs > 0 ? math.max(0, nowMs - _lastSpeechEndMs) : 0;
+      delayMs = math.max(0, targetSilenceMs - alreadySilentMs);
+    } else {
+      // Noisy-room protection: if fan/AC/background keeps `chunk.speech` flickering
+      // true after meaningful tokens stopped advancing, trigger cleanly after stall.
+      final stallMs = _lastTokenProgressAt == null
+          ? 0
+          : DateTime.now().difference(_lastTokenProgressAt!).inMilliseconds;
+      final stallThreshold = targetSilenceMs + 700;
+      delayMs = math.max(120, stallThreshold - stallMs);
+    }
+
+    final chosenAction = action;
+    final chosenMidEnd = midEndPh;
+    if (delayMs == 0) {
+      scheduleMicrotask(() {
+        unawaited(_executeEndpointAction(epoch, chosenAction, chosenMidEnd, startPh, phCount));
+      });
+    } else {
+      _endpointTimer = Timer(Duration(milliseconds: delayMs), () {
+        unawaited(_executeEndpointAction(epoch, chosenAction, chosenMidEnd, startPh, phCount));
+      });
+    }
+  }
+
+  Future<void> _executeEndpointAction(
+    int epoch,
+    String action,
+    int? midEndPh,
+    int startPh,
+    int phCount,
+  ) async {
+    if (_disposed || _isEvaluating || !_isListening || epoch != _takeEpoch) return;
+    if (action == 'flush_noise') {
+      _endpointTimer?.cancel();
+      _endpointTimer = null;
+      _deadSilenceTimer?.cancel();
+      _deadSilenceTimer = null;
+      final stale = _currentSession;
+      _currentSession = null;
+      _takeEpoch++;
+      await _chunkSub?.cancel();
+      await _eventSub?.cancel();
+      _chunkSub = null;
+      _eventSub = null;
+      await stale?.cancel().catchError((Object _) {});
+      if (_disposed || !_isListening || _isEvaluating) return;
+      _handoffQueue.clear();
+      _takeBuf.clear();
+      _settledArabic = '';
+      _tailArabic = '';
+      _lastHeardArabic = '';
+      final vNum = activeVerse?.verseNumber ?? 1;
+      _calmHintAr = 'في انتظار بداية الآية ${formatNum(vNum)}...';
+      _resetStuckTimer();
+      try {
+        await _openFreshPushSession();
+      } catch (_) {
+        _finishStopped(calmHint: 'توقّف الاستماع. اضغط «ابدأ التسميع» للمتابعة.');
+        return;
+      }
+      _safeNotify();
+      return;
+    }
+
+    if (action == 'mid' && midEndPh != null) {
+      await _commitAyahTake(
+        epoch: epoch,
+        waslSplitMs: null,
+        continueHandsFree: true,
+        isManualStop: false,
+        evalStartWordIdx: startPh,
+        evalEndWordIdx: midEndPh,
+        isMidAyahPhrase: midEndPh < phCount - 1,
+      );
+      return;
+    }
+
+    await _commitAyahTake(
+      epoch: epoch,
+      waslSplitMs: null,
+      continueHandsFree: true,
+      isManualStop: false,
+      evalStartWordIdx: _ayahResumePhoneticWord,
+      evalEndWordIdx: null,
+      isMidAyahPhrase: false,
+    );
   }
 
   /// Manual "إنهاء الآية / التالي" commit while keeping hands-free flow smooth.
@@ -1514,7 +1747,10 @@ class ReciteController extends ChangeNotifier {
     _chunkSub = null;
     _eventSub = null;
     final replayPcm = _takeBuf.sliceMs(startMs: 0);
-    await _mic.stop();
+    final keepHot = _handsFreeOnMistake && _mic.isRunning && !_isUsingSampleClip;
+    if (!keepHot) {
+      await _mic.stop();
+    }
     await oldSession?.cancel().catchError((Object _) {});
     _handoffQueue.clear();
     _takeBuf.clear();
@@ -1547,18 +1783,36 @@ class ReciteController extends ChangeNotifier {
     );
     _settledArabic = '';
     _tailArabic = '';
-    _liveSettledRevealCount = 0;
-    _liveCursorDisplayIdx = 0;
+    _liveSettledRevealCount = _passedPrefixDisplayCount;
+    _liveCursorDisplayIdx = ayahResumeDisplayWord;
+    _pausedOnNote = true;
+    _suggestHintGlow = true;
+    _saveResumePoint();
+
+    if (keepHot) {
+      _isListening = true;
+      _isSpeaking = false;
+      _isEvaluating = false;
+      _calmHintAr =
+          'انتقلت للآية ${formatNum(jumpedVerseNum)} — أعد الآية ${formatNum(verse.verseNumber)} مباشرة';
+      _resetStuckTimer();
+      try {
+        await _openFreshPushSession();
+      } catch (_) {
+        _finishStopped(calmHint: 'توقّف الاستماع. اضغط «ابدأ التسميع» للمتابعة.');
+        return;
+      }
+      _safeNotify();
+      return;
+    }
+
     _isListening = false;
     _isUsingSampleClip = false;
     _isSpeaking = false;
     _micLevel = 0.0;
-    _pausedOnNote = true;
     _isEvaluating = false;
     _calmHintAr =
         'توقّفت لأنك انتقلت للآية ${formatNum(jumpedVerseNum)} — اضغط الميكروفون لإعادة الآية ${formatNum(verse.verseNumber)}.';
-    _suggestHintGlow = true;
-    _saveResumePoint();
     _safeNotify();
   }
 
@@ -1608,13 +1862,17 @@ class ReciteController extends ChangeNotifier {
     final prevPlace = _lastPlace;
     final wasWasl = waslSplitMs != null;
 
-    // Choose exact start of the clean ayah audio (after Ta'awwudh/Basmalah or
-    // after a clean restart from word 0).
+    // Choose exact start of the clean ayah audio (after leading chatter, clean
+    // restart from word 0, Ta'awwudh/Basmalah, or long leading silence).
     var startMs = 0;
-    if (_restartStartMs != null && _restartStartMs! > 150) {
-      startMs = (_restartStartMs! - 60).clamp(0, _takeBuf.totalMs);
+    if (_ayahStartMs != null && _ayahStartMs! > 150) {
+      startMs = (_ayahStartMs! - 120).clamp(0, _takeBuf.totalMs);
+    } else if (_restartStartMs != null && _restartStartMs! > 150) {
+      startMs = (_restartStartMs! - 80).clamp(0, _takeBuf.totalMs);
     } else if (_openingEndMs != null && _openingEndMs! > 150) {
-      startMs = (_openingEndMs! - 60).clamp(0, _takeBuf.totalMs);
+      startMs = (_openingEndMs! - 80).clamp(0, _takeBuf.totalMs);
+    } else if (_firstMeaningfulTokenMs != null && _firstMeaningfulTokenMs! > 650) {
+      startMs = (_firstMeaningfulTokenMs! - 150).clamp(0, _takeBuf.totalMs);
     }
 
     // Snapshot pure single-ayah PCM slice (for own-voice WAV replay AND sliced eval).
@@ -1934,6 +2192,21 @@ class ReciteController extends ChangeNotifier {
         _liveCursorDisplayIdx = ayahResumeDisplayWord;
         _pausedOnNote = true;
         HapticFeedback.heavyImpact();
+        _saveResumePoint();
+        if (_handsFreeOnMistake && keepMicHot && _mic.isRunning && !_isUsingSampleClip) {
+          final queued = List<Int16List>.from(_handoffQueue);
+          _handoffQueue.clear();
+          _takeBuf.clear();
+          _isEvaluating = false;
+          _isListening = true;
+          _calmHintAr = hasMidAyahResume
+              ? 'راجع الموضع الأحمر وأكمل من الكلمة ${formatNum(ayahResumeDisplayWord + 1)} مباشرة'
+              : 'راجع الموضع الأحمر وأعد الآية مباشرة — الميكروفون يستمع';
+          _resetStuckTimer();
+          await _openFreshPushSession(seedSamples: queued);
+          _safeNotify();
+          return;
+        }
         await _mic.stop();
         _handoffQueue.clear();
         _takeBuf.clear();
@@ -1941,7 +2214,6 @@ class ReciteController extends ChangeNotifier {
         _isListening = false;
         _isUsingSampleClip = false;
         _micLevel = 0.0;
-        _saveResumePoint();
         _safeNotify();
         return;
       }
@@ -2160,24 +2432,24 @@ class ReciteController extends ChangeNotifier {
   void _resetStuckTimer() {
     _cancelStuckTimer();
     if (!_isListening) return;
-    // Tier 1 (5s silence): glow the Hint button gently.
-    _stuckHintTimer = Timer(const Duration(seconds: 5), () {
+    // Tier 1 (6s silence): glow the Hint button gently.
+    _stuckHintTimer = Timer(const Duration(seconds: 6), () {
       if (_isListening && !_isSpeaking) {
         _suggestHintGlow = true;
         _calmHintAr ??= 'خذ وقتك — يمكنك الضغط على «تلميح» لكشف الكلمة التالية.';
         _safeNotify();
       }
     });
-    // Tier 2 (12s silence): show mid-ayah rescue chip (Hint / Qari) patiently.
-    _midAyahHelpTimer = Timer(const Duration(seconds: 12), () {
+    // Tier 2 (14s silence): show mid-ayah rescue chip (Hint / Qari) patiently.
+    _midAyahHelpTimer = Timer(const Duration(seconds: 14), () {
       if (_isListening && !_isSpeaking) {
         _showMidAyahRescue = true;
         _calmHintAr = 'هل توقّفت عند كلمة؟ اضغط «تلميح» أو استمع للقارئ.';
         _safeNotify();
       }
     });
-    // Tier 3 (30s silence): auto-pause gracefully to save battery & mic.
-    _autoPauseTimer = Timer(const Duration(seconds: 30), () {
+    // Tier 3 (90s silence): patient auto-pause so waiting calmly before reciting never kills the mic.
+    _autoPauseTimer = Timer(const Duration(seconds: 90), () {
       if (_isListening && !_isSpeaking && !_isEvaluating) {
         _isPaused = true;
         unawaited(stopAllListening(keepPausedBanner: true));
@@ -2198,6 +2470,10 @@ class ReciteController extends ChangeNotifier {
 
   void _cancelTimers() {
     _cancelStuckTimer();
+    _endpointTimer?.cancel();
+    _endpointTimer = null;
+    _deadSilenceTimer?.cancel();
+    _deadSilenceTimer = null;
     _autoRetryTimer?.cancel();
     _autoRetryTimer = null;
     _autoRetryActive = false;
