@@ -12,10 +12,14 @@ class TajweedPlaceWord {
   const TajweedPlaceWord({
     required this.index,
     required this.forms,
+    this.stoppableAfter = true,
   });
 
   final int index;
   final List<List<int>> forms;
+
+  /// False between the letter names of a muqatta'at word.
+  final bool stoppableAfter;
 
   /// Canonical primary unit list for base stream alignment.
   List<int> get primaryUnits => forms.isEmpty ? const [] : forms.first;
@@ -121,9 +125,18 @@ class PlaceTrackResult {
     this.splitTokenIdx,
     this.waslBoundary = false,
     this.wordBreakTokenIndices = const {},
+    this.effectiveStartWordIdx = 0,
+    this.trailingUnmatchedTokens = 0,
   });
 
   final PlaceStatus status;
+
+  /// Effective 0-based phonetic starting word used for alignment (`startWordIdx`,
+  /// or `0` when the learner spontaneously restarted from word 0).
+  final int effectiveStartWordIdx;
+
+  /// Meaningful spoken tokens extending past the last aligned word's expected end.
+  final int trailingUnmatchedTokens;
 
   /// Count of canonical phonetic words covered so far (`0..wordCount`), using
   /// all live tokens (for cursor/navigation).
@@ -634,6 +647,7 @@ class TajweedPlaceFollower {
     required List<TajweedToken> tokens,
     int? settledCount,
     bool allowTaawudh = true,
+    int startWordIdx = 0,
   }) {
     if (ayahs.isEmpty) return const PlaceTrackResult(status: PlaceStatus.waiting);
     final safeIdx = activeAyahIdx.clamp(0, ayahs.length - 1);
@@ -654,16 +668,24 @@ class TajweedPlaceFollower {
       if (tokens.isNotEmpty && foreignCount > 0) {
         return const PlaceTrackResult(status: PlaceStatus.noise);
       }
-      return const PlaceTrackResult(status: PlaceStatus.waiting);
+      return PlaceTrackResult(
+        status: PlaceStatus.waiting,
+        effectiveStartWordIdx: startWordIdx.clamp(0, math.max(0, active.wordCount - 1)),
+      );
     }
 
     if (tokens.length >= 4 && (foreignCount / tokens.length) >= 0.45) {
-      return const PlaceTrackResult(status: PlaceStatus.noise);
+      return PlaceTrackResult(
+        status: PlaceStatus.noise,
+        effectiveStartWordIdx: startWordIdx.clamp(0, math.max(0, active.wordCount - 1)),
+      );
     }
 
     // Use all legal forms (`waqf`/`wasl`/`ibtida`/`wajh`) for the active ayah.
-    final activeWords = _bestFormWordsForSlice(active, flat);
-    final activeRef = _buildRefStream(activeWords);
+    final fullActiveWords = _bestFormWordsForSlice(active, flat);
+    var effectiveStart = startWordIdx.clamp(0, math.max(0, fullActiveWords.length - 1)).toInt();
+    var activeWords = effectiveStart > 0 ? fullActiveWords.sublist(effectiveStart) : fullActiveWords;
+    var activeRef = _buildRefStream(activeWords);
 
     final nextWords = <List<int>>[];
     if (safeIdx + 1 < ayahs.length) {
@@ -671,23 +693,39 @@ class TajweedPlaceFollower {
         nextWords.addAll(_ayahWordLists(ayahs[k], preferCrossPrev: k == safeIdx + 1));
       }
     }
-    final activePlusNextRef = _buildRefStream([...activeWords, ...nextWords]);
+    var activePlusNextRef = _buildRefStream([...activeWords, ...nextWords]);
 
     // 1. Align directly against `active` (+ optional `next`).
     var bestRef = activePlusNextRef;
     var bestAlign = _alignPrefix(flat, activePlusNextRef);
     var openingWords = 0;
 
+    // Auto-detect spontaneous restart from word 0 during a mid-ayah retry!
+    if (effectiveStart > 0 && flat.length >= 6) {
+      final fullPlusNextRef = _buildRefStream([...fullActiveWords, ...nextWords]);
+      final fullAlign = _alignPrefix(flat, fullPlusNextRef);
+      if (fullAlign.normalizedSim >= 0.78 &&
+          fullAlign.normalizedSim > bestAlign.normalizedSim + 0.14) {
+        effectiveStart = 0;
+        activeWords = fullActiveWords;
+        activeRef = _buildRefStream(activeWords);
+        activePlusNextRef = fullPlusNextRef;
+        bestRef = fullPlusNextRef;
+        bestAlign = fullAlign;
+      }
+    }
+
     // Allow Basmalah before Ayah 1 of non-Fatihah, non-Tawbah Surahs; allow
     // Ta'awwudh on ANY starting ayah of a session (when `allowTaawudh` is true).
     final allowBasmalah =
-        surahNumber != 1 && surahNumber != 9 && active.verseNumber == 1;
-    if (allowTaawudh || allowBasmalah) {
+        effectiveStart == 0 && surahNumber != 1 && surahNumber != 9 && active.verseNumber == 1;
+    final allowOpeningTaawudh = effectiveStart == 0 && allowTaawudh;
+    if (allowOpeningTaawudh || allowBasmalah) {
       final bWords = basmalahWords.isNotEmpty ? basmalahWords : defaultBasmalahWords;
       final candidates = <List<List<int>>>[
-        if (allowTaawudh) taawudhWords,
+        if (allowOpeningTaawudh) taawudhWords,
         if (allowBasmalah) bWords,
-        if (allowTaawudh && allowBasmalah) [...taawudhWords, ...bWords],
+        if (allowOpeningTaawudh && allowBasmalah) [...taawudhWords, ...bWords],
       ];
       for (final prefix in candidates) {
         final combinedRef = _buildRefStream(
@@ -796,21 +834,49 @@ class TajweedPlaceFollower {
       }
     }
 
-    // Conservative settled-only word count for hidden mode (zero spoilers!).
+    // Conservative settled-only word count for word-by-word reveal (zero spoilers
+    // and never advances on unrelated/wrong speech or a single stray phoneme!).
     var settledFollowed = 0;
     if (settledCount != null && settledCount > 0) {
       final settledLimit = settledCount.clamp(0, tokens.length);
       final settledFlat = flat.where((t) => t.origIndex < settledLimit).toList();
       if (settledFlat.isNotEmpty) {
         final sAlign = _alignPrefix(settledFlat, bestRef);
-        for (var w = 0; w < activeRef.wordCount; w++) {
-          final gw = openingWords + w;
-          if (gw >= bestRef.wordStarts.length) break;
-          if (bestRef.wordStarts[gw] < sAlign.targetEnd) {
-            settledFollowed = w + 1;
-          } else {
-            break;
+        if (sAlign.normalizedSim >= 0.58) {
+          for (var w = 0; w < activeRef.wordCount; w++) {
+            final gw = openingWords + w;
+            if (gw >= bestRef.wordStarts.length) break;
+            final wStart = bestRef.wordStarts[gw];
+            final wEnd = (gw + 1 < bestRef.wordStarts.length)
+                ? bestRef.wordStarts[gw + 1]
+                : bestRef.units.length;
+            final wLen = wEnd - wStart;
+            final allowedWordSlack = wLen <= 2 ? 0 : math.min(2, wLen ~/ 3);
+            if (sAlign.targetEnd >= wEnd - allowedWordSlack) {
+              settledFollowed = w + 1;
+            } else {
+              break;
+            }
           }
+        }
+      }
+    }
+
+    // Count meaningful spoken tokens extending past the last aligned word.
+    var trailingUnmatched = 0;
+    if (lastEnteredWord >= 0) {
+      final gwLast = openingWords + lastEnteredWord;
+      final lastOrig = bestAlign.wordStartOrigIndex[gwLast];
+      if (lastOrig != null && gwLast < bestRef.wordStarts.length) {
+        final wStart = bestRef.wordStarts[gwLast];
+        final wEnd = (gwLast + 1 < bestRef.wordStarts.length)
+            ? bestRef.wordStarts[gwLast + 1]
+            : bestRef.units.length;
+        final wLen = wEnd - wStart;
+        final flatIdx = flat.indexWhere((t) => t.origIndex == lastOrig);
+        if (flatIdx >= 0) {
+          final afterEnd = flat.length - (flatIdx + wLen);
+          if (afterEnd > 0) trailingUnmatched = afterEnd;
         }
       }
     }
@@ -850,9 +916,9 @@ class TajweedPlaceFollower {
       if (overflowSlice.length >= 3 && overflowAl.normalizedSim >= 0.72) {
         return PlaceTrackResult(
           status: PlaceStatus.readyForNextAyah,
-          followedWordCount: activeRef.wordCount,
-          settledFollowedWordCount: activeRef.wordCount,
-          currentWordIdx: activeRef.wordCount - 1,
+          followedWordCount: active.wordCount,
+          settledFollowedWordCount: active.wordCount,
+          currentWordIdx: active.wordCount > 0 ? active.wordCount - 1 : 0,
           reachedEnd: true,
           leadingWordsToSkip: openingWords,
           openingEndTokenIdx: openingEndTok,
@@ -861,24 +927,30 @@ class TajweedPlaceFollower {
           splitTokenIdx: splitTokIdx,
           waslBoundary: true,
           wordBreakTokenIndices: bestAlign.wordBreakOrigIndices,
+          effectiveStartWordIdx: effectiveStart,
         );
       }
     }
 
-    final followed = (lastEnteredWord + 1).clamp(0, activeRef.wordCount);
-    final maxCursor = activeRef.wordCount > 0 ? activeRef.wordCount - 1 : 0;
-    final cursorWord = reachedEnd ? maxCursor : lastEnteredWord.clamp(0, maxCursor);
+    final followedLocal = (lastEnteredWord + 1).clamp(0, activeRef.wordCount);
+    final settledLocal = settledFollowed.clamp(0, followedLocal);
+    final maxGlobalCursor = active.wordCount > 0 ? active.wordCount - 1 : 0;
+    final cursorLocal = reachedEnd
+        ? (activeRef.wordCount > 0 ? activeRef.wordCount - 1 : 0)
+        : lastEnteredWord.clamp(0, activeRef.wordCount > 0 ? activeRef.wordCount - 1 : 0);
 
     return PlaceTrackResult(
       status: PlaceStatus.inAyah,
-      followedWordCount: followed,
-      settledFollowedWordCount: settledFollowed.clamp(0, followed),
-      currentWordIdx: cursorWord,
+      followedWordCount: (effectiveStart + followedLocal).clamp(0, active.wordCount).toInt(),
+      settledFollowedWordCount: (effectiveStart + settledLocal).clamp(0, active.wordCount).toInt(),
+      currentWordIdx: (effectiveStart + cursorLocal).clamp(0, maxGlobalCursor).toInt(),
       reachedEnd: reachedEnd,
       leadingWordsToSkip: openingWords,
       openingEndTokenIdx: openingEndTok,
       restartTokenIdx: restartTok,
       wordBreakTokenIndices: bestAlign.wordBreakOrigIndices,
+      effectiveStartWordIdx: effectiveStart,
+      trailingUnmatchedTokens: trailingUnmatched,
     );
   }
 

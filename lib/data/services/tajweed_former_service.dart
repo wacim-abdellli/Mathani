@@ -202,6 +202,7 @@ class TajweedFormerService {
           for (final w in rw)
             TajweedPlaceWord(
               index: w.index,
+              stoppableAfter: w.stoppableAfter,
               forms: [
                 w.units,
                 for (final f in w.forms)
@@ -444,6 +445,8 @@ class TajweedFormerService {
     bool computeMadd = true,
     bool computeAttrs = true,
     bool computeWordReadout = true,
+    int startWordIdx = 0,
+    int? endWordIdx,
   }) async {
     final m = _model;
     final cal = m?.calibration;
@@ -465,18 +468,36 @@ class TajweedFormerService {
     final allRawWords = await referenceWords(surah, ayah);
     if (allRawWords == null || allRawWords.isEmpty) return null;
 
-    final rawWords = allRawWords;
+    final lo = startWordIdx.clamp(0, allRawWords.length - 1);
+    final hi = (endWordIdx ?? (allRawWords.length - 1)).clamp(lo, allRawWords.length - 1);
+    final isFullAyah = lo == 0 && hi == allRawWords.length - 1;
+    final rawWords = isFullAyah ? allRawWords : allRawWords.sublist(lo, hi + 1);
+    final effectiveComputeMadd = computeMadd && hi == allRawWords.length - 1;
 
     // Build exact bar-separated units and word indices for the target span.
     final units = <int>[];
     final wordIndices = <int>[];
-    final ayahUnits = await referenceUnits(surah, ayah);
-    if (ayahUnits == null) return null;
-    var w = 0;
-    for (final u in ayahUnits.units) {
-      units.add(u);
-      wordIndices.add(w);
-      if (u == TajweedFeedbackEngine.wordBarId) w++;
+    if (isFullAyah) {
+      final ayahUnits = await referenceUnits(surah, ayah);
+      if (ayahUnits == null) return null;
+      var w = 0;
+      for (final u in ayahUnits.units) {
+        units.add(u);
+        wordIndices.add(w);
+        if (u == TajweedFeedbackEngine.wordBarId) w++;
+      }
+    } else {
+      for (var k = 0; k < rawWords.length; k++) {
+        if (k > 0) {
+          units.add(TajweedFeedbackEngine.wordBarId);
+          wordIndices.add(lo + k - 1);
+        }
+        final globalW = lo + k;
+        for (final u in rawWords[k].units) {
+          units.add(u);
+          wordIndices.add(globalW);
+        }
+      }
     }
 
     // Extract lengthening & geminate positions in bar-free path coordinates.
@@ -539,7 +560,7 @@ class TajweedFormerService {
         preset: preset,
         optIn: optIn,
         computeSites: computeSites,
-        computeMadd: computeMadd,
+        computeMadd: effectiveComputeMadd,
         computeAttrs: computeAttrs,
         computeWordReadout: computeWordReadout,
       );
@@ -555,7 +576,7 @@ class TajweedFormerService {
         preset: preset,
         optIn: optIn.toList(),
         computeSites: computeSites,
-        computeMadd: computeMadd,
+        computeMadd: effectiveComputeMadd,
         computeAttrs: computeAttrs,
         computeWordReadout: computeWordReadout,
       );

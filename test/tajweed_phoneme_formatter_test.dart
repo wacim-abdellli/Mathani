@@ -344,5 +344,76 @@ void main() {
       final res = f.trackTokens(activeAyahIdx: 0, tokens: tokens, allowTaawudh: false);
       expect(res.restartTokenIdx, 6);
     });
+
+    test('v3: strict word-by-word settled reveal hides next word and rejects wrong speech', () {
+      final f = TajweedPlaceFollower(
+        surahNumber: 1,
+        ayahs: [mkAyah(1, f1)],
+        basmalahWords: f1,
+      );
+      // Say word 0 cleanly + ONLY 1 stray phoneme of word 1 -> settled count stays 1 (word 2 hidden!)
+      final idsPartial = [...f1[0], f1[1].first];
+      final res1 = f.trackTokens(
+        activeAyahIdx: 0,
+        tokens: [for (var i = 0; i < idsPartial.length; i++) _tok(idsPartial[i], '', i * 40)],
+        settledCount: idsPartial.length,
+        allowTaawudh: false,
+      );
+      expect(res1.settledFollowedWordCount, 1);
+
+      // Say word 0 + word 1 cleanly -> settled count is 2!
+      final ids2 = [...f1[0], ...f1[1]];
+      final res2 = f.trackTokens(
+        activeAyahIdx: 0,
+        tokens: [for (var i = 0; i < ids2.length; i++) _tok(ids2[i], '', i * 40)],
+        settledCount: ids2.length,
+        allowTaawudh: false,
+      );
+      expect(res2.settledFollowedWordCount, 2);
+
+      // Unrelated wrong speech -> settled count MUST stay 0 (zero false reveal!)
+      final wrong = [20, 31, 14, 33, 9, 32, 16, 31, 15, 33];
+      final resWrong = f.trackTokens(
+        activeAyahIdx: 0,
+        tokens: [for (var i = 0; i < wrong.length; i++) _tok(wrong[i], '', i * 40)],
+        settledCount: wrong.length,
+        allowTaawudh: false,
+      );
+      expect(resWrong.settledFollowedWordCount, 0);
+    });
+
+    test('v3: mid-ayah startWordIdx tracks remaining words and detects spontaneous word-0 restart', () {
+      final w0 = [28, 31, 24, 31, 10, 35, 26, 31];
+      final w1 = [29, 33, 2, 25, 32, 26, 36, 26, 31];
+      final w2 = [25, 34, 2, 33, 30, 12, 32, 24, 31];
+      final w3 = [25, 32, 30, 22, 31, 3, 24, 32, 23, 31];
+      final f = TajweedPlaceFollower(surahNumber: 2, ayahs: [mkAyah(4, [w0, w1, w2, w3])]);
+
+      // Continuing from word 2 (`w2 + w3`):
+      final cont = [...w2, ...w3];
+      final resCont = f.trackTokens(
+        activeAyahIdx: 0,
+        tokens: [for (var i = 0; i < cont.length; i++) _tok(cont[i], '', i * 40)],
+        settledCount: cont.length,
+        allowTaawudh: false,
+        startWordIdx: 2,
+      );
+      expect(resCont.effectiveStartWordIdx, 2);
+      expect(resCont.followedWordCount, 4);
+      expect(resCont.settledFollowedWordCount, 4);
+      expect(resCont.reachedEnd, isTrue);
+
+      // Spontaneously restarting from word 0 while resumed at word 2:
+      final full = [...w0, ...w1, ...w2];
+      final resFull = f.trackTokens(
+        activeAyahIdx: 0,
+        tokens: [for (var i = 0; i < full.length; i++) _tok(full[i], '', i * 40)],
+        settledCount: full.length,
+        allowTaawudh: false,
+        startWordIdx: 2,
+      );
+      expect(resFull.effectiveStartWordIdx, 0);
+      expect(resFull.settledFollowedWordCount, 3);
+    });
   });
 }
