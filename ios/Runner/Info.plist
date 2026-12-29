@@ -41,6 +41,12 @@
 	<true/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>يحتاج تطبيق مَثاني إلى الميكروفون لميزة التسميع والتصحيح الذكي لتلاوتك دون إرسال صوتك لأي خادم.</string>
 </dict>
