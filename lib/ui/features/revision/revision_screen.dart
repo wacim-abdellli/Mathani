@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../../domain/models/quran_models.dart';
+import '../../../domain/use_cases/daily_plan_engine.dart';
 import '../../../domain/use_cases/fsrs_and_recall.dart';
 import '../../core/design_system/atlas_components.dart';
 import '../../core/design_system/atlas_tokens.dart';
@@ -192,47 +193,101 @@ class RevisionScreen extends StatelessWidget {
         ),
         const SizedBox(height: 20),
 
-        // Due Now Section
-        Row(
-          children: [
-            Text(
-              'مستحق اليوم (${formatNum(due.length)})',
-              style: AtlasTypography.sectionHeading(p.brandPrimary),
-            ),
-            const Spacer(),
-            if (due.isNotEmpty)
-              TextButton.icon(
-                onPressed: () => vm.startDueBranchReview(due.first),
-                icon: const Icon(Icons.play_arrow_rounded, size: 17),
-                label: const Text('ابدأ الآن', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5)),
-              ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        if (due.isEmpty)
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: p.bgSurface,
-              borderRadius: AtlasRadii.mdBorder,
-              border: Border.all(color: p.borderSubtle),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.check_circle_outline_rounded, color: p.success, size: 22),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    'أنجزت مراجعات اليوم بالكامل. ستصلك إشعارات هاتفك تلقائيًا فور حلول الموعد القادم.',
-                    style: AtlasTypography.body(p.textSecondary, size: 13),
+        // Due Now — 3-tier Huffaz queues: Old Hifz (priority), Recent Review, New Hifz
+        Builder(builder: (_) {
+          final q = vm.hifzQueues;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Text(
+                    'مستحق اليوم (${formatNum(due.length)})',
+                    style: AtlasTypography.sectionHeading(p.brandPrimary),
                   ),
-                ),
+                  const Spacer(),
+                  if (due.isNotEmpty)
+                    TextButton.icon(
+                      onPressed: () => vm.startDueBranchReview(
+                        q.oldHifz.isNotEmpty ? q.oldHifz.first : due.first,
+                      ),
+                      icon: const Icon(Icons.play_arrow_rounded, size: 17),
+                      label: const Text('ابدأ الآن', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5)),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (due.isEmpty)
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: p.bgSurface,
+                    borderRadius: AtlasRadii.mdBorder,
+                    border: Border.all(color: p.borderSubtle),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.check_circle_outline_rounded, color: p.success, size: 22),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          'أنجزت مراجعات اليوم بالكامل. ستصلك إشعارات هاتفك تلقائيًا فور حلول الموعد القادم.',
+                          style: AtlasTypography.body(p.textSecondary, size: 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else ...[
+                if (q.oldHifz.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Text(
+                      'مراجعة قديمة — أولوية التثبيت (${formatNum(q.oldHifz.length)})',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: p.swatch(ThematicColorKey.amberOchre).stroke,
+                      ),
+                    ),
+                  ),
+                  for (final entry in _groupBySurah(q.oldHifz))
+                    _surahDueGroupCard(entry.key, entry.value, now),
+                ],
+                if (q.recentReview.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6, bottom: 6),
+                    child: Text(
+                      'مراجعة قريبة (${formatNum(q.recentReview.length)})',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: p.brandPrimary,
+                      ),
+                    ),
+                  ),
+                  for (final entry in _groupBySurah(q.recentReview))
+                    _surahDueGroupCard(entry.key, entry.value, now),
+                ],
+                if (q.newHifz.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6, bottom: 6),
+                    child: Text(
+                      'حفظ جديد (${formatNum(q.newHifz.length)})',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: p.textSecondary,
+                      ),
+                    ),
+                  ),
+                  for (final entry in _groupBySurah(q.newHifz))
+                    _surahDueGroupCard(entry.key, entry.value, now),
+                ],
               ],
-            ),
-          )
-        else
-          for (final entry in _groupBySurah(due))
-            _surahDueGroupCard(entry.key, entry.value, now),
+            ],
+          );
+        }),
 
         const SizedBox(height: 22),
 
@@ -335,29 +390,88 @@ class RevisionScreen extends StatelessWidget {
             ],
           ),
           if (enabled) ...[
-            const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-              decoration: BoxDecoration(
-                color: p.bgElevated.withValues(alpha: 0.72),
-                borderRadius: BorderRadius.circular(11),
-                border: Border.all(color: p.borderSubtle),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.wb_twilight_rounded, size: 15, color: p.brandAccent),
-                  const SizedBox(width: 8),
+            const SizedBox(height: 12),
+            Text(
+              'كثافة التذكير اليومي',
+              style: AtlasTypography.caption(p.textSecondary, weight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                for (final inten in ReminderIntensity.values)
                   Expanded(
-                    child: Text(
-                      'الصباح: تحفيز على طلب العلم • المساء: مراجعة السور المستحقة بهدوء',
-                      style: AtlasTypography.caption(p.textSecondary, weight: FontWeight.w600)
-                          .copyWith(fontSize: 11),
+                    child: Padding(
+                      padding: EdgeInsets.only(left: inten == ReminderIntensity.intensive ? 0 : 6),
+                      child: InkWell(
+                        borderRadius: AtlasRadii.pillBorder,
+                        onTap: () => vm.updateDailyPlanConfig(
+                          vm.dailyPlanConfig.copyWith(intensity: inten),
+                        ),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 7),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: vm.dailyPlanConfig.intensity == inten
+                                ? p.brandPrimary
+                                : p.bgElevated,
+                            borderRadius: AtlasRadii.pillBorder,
+                            border: Border.all(
+                              color: vm.dailyPlanConfig.intensity == inten
+                                  ? p.brandPrimary
+                                  : p.borderSubtle,
+                            ),
+                          ),
+                          child: Text(
+                            '${inten.labelAr} (${formatNum(inten.dailyCount)})',
+                            style: TextStyle(
+                              fontSize: 11.2,
+                              fontWeight: FontWeight.w800,
+                              color: vm.dailyPlanConfig.intensity == inten
+                                  ? p.brandPrimaryText
+                                  : p.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
                   ),
-                ],
-              ),
+              ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final slot in vm.dailyPlanConfig.activeSlots)
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    avatar: Icon(Icons.schedule_rounded, size: 14, color: p.brandAccent),
+                    label: Text(
+                      '${slot.labelAr.split(' ').first} • ${formatNum(slot.time.toCompactString())}',
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.textPrimary),
+                    ),
+                    backgroundColor: p.bgElevated,
+                    side: BorderSide(color: p.borderSubtle),
+                    onPressed: () async {
+                      final picked = await showTimePicker(
+                        context: context,
+                        initialTime: TimeOfDay(hour: slot.time.hour, minute: slot.time.minute),
+                      );
+                      if (picked == null) return;
+                      final nextTime = ReminderTimeSlot(picked.hour, picked.minute);
+                      final cur = vm.dailyPlanConfig;
+                      final updated = switch (slot.id) {
+                        'morning' => cur.copyWith(morningTime: nextTime),
+                        'midday' => cur.copyWith(middayTime: nextTime),
+                        'afternoon' => cur.copyWith(afternoonTime: nextTime),
+                        _ => cur.copyWith(eveningTime: nextTime),
+                      };
+                      await vm.updateDailyPlanConfig(updated);
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
             Align(
               alignment: AlignmentDirectional.centerEnd,
               child: OutlinedButton.icon(

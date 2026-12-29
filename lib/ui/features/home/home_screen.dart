@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../domain/models/quran_models.dart';
+import '../../../domain/use_cases/daily_plan_engine.dart';
 import '../../../domain/use_cases/fsrs_and_recall.dart';
 import '../../core/design_system/atlas_components.dart';
 import '../../core/design_system/atlas_tokens.dart';
@@ -15,11 +16,13 @@ import '../quizzes/quiz_center_screen.dart';
 import '../quizzes/thematic_atlas_screen.dart';
 import '../recite/recite_sheet.dart';
 
-/// Clean, breathing Home Screen split into 4 distinct visual sections:
+/// Clean, breathing Home Screen split into clear visual sections:
 /// 1. Minimal Masthead (Brand + Riwaya + Theme)
 /// 2. Focused Resume Hero Card (Surah + Progress Ring + Continue / Recite / Listen)
-/// 3. Core Tools 2×2 Hub (Tasmee'a, Today's Review, Audio Player, Quizzes)
-/// 4. Journey & Continuation (Compact 3-stat strip + one horizontal Surahs shelf + Mushaf entry)
+/// 3. Compact Daily Plan Strip (Goal Ring + Streak + Old Hifz chip)
+/// 4. Recent Surahs Shelf («السور الأخيرة» — moved ABOVE, replacing the old bottom shelf!)
+/// 5. Core Tools 2×2 Grid (Tasmee'a, Review, Audio Player, Quizzes)
+/// 6. Progress Bar + Bookmarks + Footer Links (Full Mushaf + مواضيع السور والنداءات)
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key, required this.vm, required this.p});
   final AppViewModel vm;
@@ -60,6 +63,50 @@ class HomeScreen extends StatelessWidget {
                     Navigator.pop(ctx);
                   },
                 ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openDailyGoalSheet(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: p.bgSurface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AtlasRadii.lg)),
+      ),
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('هدف القراءة والحفظ اليومي', style: AtlasTypography.cardTitle(p.textPrimary).copyWith(fontSize: 17)),
+              const SizedBox(height: 6),
+              Text(
+                'اختر هدفًا يوميًا هادئًا تداوم عليه — سيُعدّل مَثاني تذكيراتك تلقائيًا.',
+                style: AtlasTypography.caption(p.textMuted),
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final g in DailyPlanConfig.goalPresets)
+                    ChoiceChip(
+                      label: Text('${formatNum(g)} آيات يوميًا'),
+                      selected: vm.dailyPlanConfig.dailyAyahGoal == g,
+                      onSelected: (_) {
+                        vm.updateDailyPlanConfig(vm.dailyPlanConfig.copyWith(dailyAyahGoal: g));
+                        Navigator.pop(ctx);
+                      },
+                    ),
+                ],
+              ),
             ],
           ),
         ),
@@ -109,6 +156,7 @@ class HomeScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final due = vm.dueBranches;
+    final oldDue = vm.oldHifzDueCount;
     final lastSu = vm.lastSurah;
     final lastBr = vm.lastBranch ?? lastSu.branches.first;
     final lastFrac = vm.surahProgressFraction(lastSu);
@@ -191,7 +239,7 @@ class HomeScreen extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 18),
 
         // ── Section 2: Focused Hero Resume Card ──
         Container(
@@ -206,7 +254,7 @@ class HomeScreen extends StatelessWidget {
             palette: p,
             opacity: p.isDark ? 0.14 : 0.10,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(18, 18, 18, 18),
+              padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -250,7 +298,7 @@ class HomeScreen extends StatelessWidget {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 15),
                   Row(
                     children: [
                       Expanded(
@@ -313,10 +361,31 @@ class HomeScreen extends StatelessWidget {
             ),
           ),
         ),
+        const SizedBox(height: 12),
 
+        // ── Compact Daily Plan Strip («خطة اليوم») ──
+        _buildDailyPlanStrip(context, oldDue),
+        const SizedBox(height: 24),
+
+        // ── Section 3: Recent Surahs («السور الأخيرة» — moved ABOVE!) ──
+        _sectionDivider(
+          'السور الأخيرة',
+          trailing: TextButton(
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+            ),
+            onPressed: () => vm.setTab(1),
+            child: Text(
+              'عرض الكل (${formatNum(114)})',
+              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: p.brandPrimary),
+            ),
+          ),
+        ),
+        _buildRecentSurahsShelf(context),
         const SizedBox(height: 26),
 
-        // ── Section 3: Core Tools (Clean 2×2 Grid) ──
+        // ── Section 4: Core Tools (Clean 2×2 Grid) ──
         _sectionDivider('أدواتك الأساسية'),
         Row(
           children: [
@@ -334,7 +403,9 @@ class HomeScreen extends StatelessWidget {
               child: _hubCard(
                 icon: Icons.psychology_alt_outlined,
                 title: 'مراجعة اليوم',
-                subtitle: due.isNotEmpty ? '${formatNum(due.length)} فرع مستحق' : 'مُنجز اليوم ✓',
+                subtitle: oldDue > 0
+                    ? '${formatNum(oldDue)} حفظ قديم • ${formatNum(due.length)} إجمالي'
+                    : (due.isNotEmpty ? '${formatNum(due.length)} فرع مستحق' : 'مُنجز اليوم ✓'),
                 colorKey: ThematicColorKey.sageGarden,
                 onTap: () => due.isNotEmpty ? vm.startDueBranchReview(due.first) : vm.setTab(3),
               ),
@@ -376,27 +447,11 @@ class HomeScreen extends StatelessWidget {
             ),
           ],
         ),
-
         const SizedBox(height: 26),
 
-        // ── Section 4: Progress & Continuation ──
-        _sectionDivider(
-          'متابعة الحفظ',
-          trailing: TextButton(
-            style: TextButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-            ),
-            onPressed: () => vm.setTab(1),
-            child: Text(
-              'المصحف (${formatNum(114)})',
-              style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w800, color: p.brandPrimary),
-            ),
-          ),
-        ),
+        // ── Section 5: Journey Summary & Bookmarks ──
+        _sectionDivider('ملخّص رحلتك'),
         _buildCompactJourneyBar(context, due.length),
-        const SizedBox(height: 16),
-        _buildContinuationShelf(context, due),
 
         if (bookmarks.isNotEmpty) ...[
           const SizedBox(height: 20),
@@ -430,7 +485,7 @@ class HomeScreen extends StatelessWidget {
         ],
 
         const SizedBox(height: 24),
-        // Clean secondary links row (Full Mushaf + Thematic Atlas)
+        // Bottom row: Full Mushaf + Renamed «مواضيع السور والنداءات»
         Row(
           children: [
             Expanded(
@@ -444,7 +499,7 @@ class HomeScreen extends StatelessWidget {
             Expanded(
               child: _footerLink(
                 icon: Icons.campaign_outlined,
-                label: 'أطلس النداءات',
+                label: 'مواضيع السور والنداءات',
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(builder: (_) => ThematicAtlasScreen(vm: vm, p: p)),
                 ),
@@ -453,6 +508,230 @@ class HomeScreen extends StatelessWidget {
           ],
         ),
       ],
+    );
+  }
+
+  Widget _buildDailyPlanStrip(BuildContext context, int oldDue) {
+    final today = vm.todayAyahsRead;
+    final goal = vm.dailyPlanConfig.dailyAyahGoal;
+    final done = vm.isDailyGoalDone;
+    final streak = vm.readingStreak;
+    final green = p.isDark ? const Color(0xFF7FD1AE) : const Color(0xFF1E6B4B);
+
+    return InkWell(
+      borderRadius: AtlasRadii.lgBorder,
+      onTap: () => _openDailyGoalSheet(context),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        decoration: BoxDecoration(
+          color: done ? green.withValues(alpha: p.isDark ? 0.14 : 0.08) : p.bgSurface,
+          borderRadius: AtlasRadii.lgBorder,
+          border: Border.all(
+            color: done ? green.withValues(alpha: 0.45) : p.borderSubtle,
+          ),
+        ),
+        child: Row(
+          children: [
+            AtlasProgressRing(
+              progress: vm.dailyGoalProgress,
+              activeColor: done ? green : p.brandAccent,
+              trackColor: p.bgElevated,
+              size: 40,
+              strokeWidth: 3.8,
+              child: Icon(
+                done ? Icons.check_rounded : Icons.local_fire_department_rounded,
+                size: 16,
+                color: done ? green : p.brandAccent,
+              ),
+            ),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    done
+                        ? 'أتممت ورد اليوم ✓ (${formatNum(today)}/${formatNum(goal)})'
+                        : 'ورد اليوم: ${formatNum(today)} من ${formatNum(goal)} آيات',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.6,
+                      fontWeight: FontWeight.w800,
+                      color: done ? green : p.textPrimary,
+                    ),
+                  ),
+                  Text(
+                    streak > 0
+                        ? 'سلسلة ${formatNum(streak)} ${streak == 1 ? 'يوم' : 'أيام'} متتالية • اضغط لتعديل الهدف'
+                        : 'اضغط لتحديد هدفك اليومي وتفعيل التذكيرات',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AtlasTypography.caption(p.textMuted).copyWith(fontSize: 10.6),
+                  ),
+                ],
+              ),
+            ),
+            if (oldDue > 0) ...[
+              const SizedBox(width: 6),
+              ActionChip(
+                visualDensity: VisualDensity.compact,
+                backgroundColor: p.swatch(ThematicColorKey.amberOchre).fill,
+                side: BorderSide(
+                  color: p.swatch(ThematicColorKey.amberOchre).stroke.withValues(alpha: 0.55),
+                ),
+                label: Text(
+                  'قديم (${formatNum(oldDue)})',
+                  style: TextStyle(
+                    fontSize: 10.8,
+                    fontWeight: FontWeight.w800,
+                    color: p.swatch(ThematicColorKey.amberOchre).text,
+                  ),
+                ),
+                onPressed: () => vm.handleNotificationPayload('daily:old_hifz'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRecentSurahsShelf(BuildContext context) {
+    final recentList = vm.recentSurahs;
+    final byNum = <int, SurahTreeSpec>{for (final s in vm.surahTrees) s.surahNumber: s};
+    final items = <({
+      int surahNumber,
+      String nameAr,
+      String badge,
+      String meta,
+      double frac,
+      int? focusVerse,
+      ThematicColorKey colorKey,
+      AyahCueKind cue,
+    })>[];
+    final seen = <int>{};
+
+    for (final rec in recentList) {
+      if (!seen.add(rec.surahNumber)) continue;
+      final spec = byNum[rec.surahNumber];
+      items.add((
+        surahNumber: rec.surahNumber,
+        nameAr: rec.nameAr,
+        badge: rec.isComplete ? 'مكتملة ✓' : 'آية ${formatNum(rec.lastVerseNumber)}',
+        meta: rec.totalBranches > 0
+            ? '${formatNum(rec.doneBranches)}/${formatNum(rec.totalBranches)} مقاطع'
+            : '${formatNum(rec.totalVerses)} آية',
+        frac: rec.progressFraction.clamp(0.0, 1.0),
+        focusVerse: rec.lastVerseNumber > 1 ? rec.lastVerseNumber : null,
+        colorKey: rec.isComplete ? ThematicColorKey.emeraldEarth : ThematicColorKey.deepGold,
+        cue: spec?.branches.first.headerCue ?? AyahCueKind.emphasisCheck,
+      ));
+    }
+
+    // Gentle fallback if user hasn't opened multiple Surahs yet.
+    if (items.length < 4) {
+      for (final sNum in const [1, 112, 113, 114, 67, 18, 36]) {
+        if (items.length >= 6 || !seen.add(sNum)) continue;
+        final spec = byNum[sNum];
+        if (spec == null) continue;
+        items.add((
+          surahNumber: sNum,
+          nameAr: spec.nameAr,
+          badge: 'بداية ميسّرة',
+          meta: '${formatNum(vm.isWarsh ? spec.warshCount : spec.hafsCount)} آية',
+          frac: vm.surahProgressFraction(spec),
+          focusVerse: null,
+          colorKey: ThematicColorKey.slateTeal,
+          cue: spec.branches.first.headerCue,
+        ));
+      }
+    }
+
+    return SizedBox(
+      height: 118,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: items.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 10),
+        itemBuilder: (_, idx) {
+          final it = items[idx];
+          final badgeSw = p.swatch(it.colorKey);
+          return InkWell(
+            borderRadius: AtlasRadii.lgBorder,
+            onTap: () => vm.openSurahByNumber(it.surahNumber, focusVerse: it.focusVerse),
+            child: Container(
+              width: 150,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: p.bgSurface,
+                borderRadius: AtlasRadii.lgBorder,
+                border: Border.all(
+                  color: idx == 0 ? p.brandAccent.withValues(alpha: 0.55) : p.borderSubtle,
+                ),
+                boxShadow: AtlasShadows.soft(p.isDark),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Flexible(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: badgeSw.fill,
+                            borderRadius: AtlasRadii.pillBorder,
+                          ),
+                          child: Text(
+                            it.badge,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 9.8,
+                              fontWeight: FontWeight.w800,
+                              color: badgeSw.stroke,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      AyahVisualCue(
+                        kind: it.cue,
+                        color: badgeSw.stroke,
+                        backgroundColor: badgeSw.fill,
+                        size: 22,
+                      ),
+                    ],
+                  ),
+                  const Spacer(),
+                  Text(
+                    it.nameAr,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AtlasTypography.cardTitle(p.textPrimary).copyWith(fontSize: 14.5),
+                  ),
+                  Text(
+                    it.meta,
+                    style: AtlasTypography.caption(p.textMuted).copyWith(fontSize: 10.2),
+                  ),
+                  const SizedBox(height: 6),
+                  ClipRRect(
+                    borderRadius: AtlasRadii.pillBorder,
+                    child: LinearProgressIndicator(
+                      value: it.frac,
+                      minHeight: 3,
+                      backgroundColor: p.bgElevated,
+                      valueColor: AlwaysStoppedAnimation<Color>(badgeSw.stroke),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 
@@ -565,125 +844,6 @@ class HomeScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildContinuationShelf(BuildContext context, List<FsrsCardState> due) {
-    final byNum = <int, SurahTreeSpec>{for (final s in vm.surahTrees) s.surahNumber: s};
-    final recentList = vm.recentSurahs;
-    final picked = <(SurahTreeSpec, String, ThematicColorKey)>[];
-    final seen = <int>{};
-
-    void addCandidate(int sNum, String reason, ThematicColorKey colorKey) {
-      if (picked.length >= 6 || seen.contains(sNum)) return;
-      final spec = byNum[sNum];
-      if (spec == null) return;
-      seen.add(sNum);
-      picked.add((spec, reason, colorKey));
-    }
-
-    for (final rec in recentList) {
-      addCandidate(
-        rec.surahNumber,
-        rec.isComplete ? 'مكتملة ✓' : 'آية ${formatNum(rec.lastVerseNumber)}',
-        ThematicColorKey.deepGold,
-      );
-    }
-    for (final c in due) {
-      addCandidate(c.surahNumber, 'مراجعة اليوم', ThematicColorKey.amberOchre);
-    }
-    for (final sNum in const [1, 112, 113, 114, 67, 18, 36, 55]) {
-      final spec = byNum[sNum];
-      if (spec != null && vm.surahProgressFraction(spec) < 1) {
-        addCandidate(sNum, 'بداية ميسّرة', ThematicColorKey.slateTeal);
-      }
-    }
-
-    return SizedBox(
-      height: 120,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: picked.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 10),
-        itemBuilder: (_, i) {
-          final (su, reason, reasonKey) = picked[i];
-          final done = vm.completedBranchCount(su);
-          final total = su.branches.length;
-          final frac = vm.surahProgressFraction(su);
-          final badgeSw = p.swatch(reasonKey);
-          return InkWell(
-            borderRadius: AtlasRadii.lgBorder,
-            onTap: () => vm.openSurah(su),
-            child: Container(
-              width: 148,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: p.bgSurface,
-                borderRadius: AtlasRadii.lgBorder,
-                border: Border.all(color: p.borderSubtle),
-                boxShadow: AtlasShadows.soft(p.isDark),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Flexible(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: badgeSw.fill,
-                            borderRadius: AtlasRadii.pillBorder,
-                          ),
-                          child: Text(
-                            reason,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 9.8,
-                              fontWeight: FontWeight.w800,
-                              color: badgeSw.stroke,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      AyahVisualCue(
-                        kind: su.branches.first.headerCue,
-                        color: badgeSw.stroke,
-                        backgroundColor: badgeSw.fill,
-                        size: 22,
-                      ),
-                    ],
-                  ),
-                  const Spacer(),
-                  Text(
-                    su.nameAr,
-                    style: AtlasTypography.cardTitle(p.textPrimary).copyWith(fontSize: 14.5),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  Text(
-                    '${formatNum(done)}/${formatNum(total)} مقاطع',
-                    style: AtlasTypography.caption(p.textMuted).copyWith(fontSize: 10.2),
-                  ),
-                  const SizedBox(height: 6),
-                  ClipRRect(
-                    borderRadius: AtlasRadii.pillBorder,
-                    child: LinearProgressIndicator(
-                      value: frac,
-                      minHeight: 3,
-                      backgroundColor: p.bgElevated,
-                      valueColor: AlwaysStoppedAnimation<Color>(badgeSw.stroke),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
   Widget _footerLink({
     required IconData icon,
     required String label,
@@ -693,7 +853,7 @@ class HomeScreen extends StatelessWidget {
       borderRadius: AtlasRadii.mdBorder,
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
         decoration: BoxDecoration(
           color: p.bgElevated.withValues(alpha: 0.65),
           borderRadius: AtlasRadii.mdBorder,
@@ -702,14 +862,14 @@ class HomeScreen extends StatelessWidget {
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 18, color: p.brandAccent),
-            const SizedBox(width: 7),
+            Icon(icon, size: 17, color: p.brandAccent),
+            const SizedBox(width: 6),
             Flexible(
               child: Text(
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: AtlasTypography.body(p.textPrimary, size: 12.8, weight: FontWeight.w700),
+                style: AtlasTypography.body(p.textPrimary, size: 12.2, weight: FontWeight.w700),
               ),
             ),
             const SizedBox(width: 2),
