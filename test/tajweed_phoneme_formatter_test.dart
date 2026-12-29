@@ -56,7 +56,7 @@ void main() {
       ]);
       // Zero ASCII letters, zero <foreign>, clean shadda for doubled consonants, proper sukun
       expect(RegExp(r'[A-Za-z<>]').hasMatch(formatted), isFalse);
-      expect(formatted, 'بِسْمِ لّ\u064Eاهِ');
+      expect(formatted, 'بِسْمِ اللّ\u064Eهِ');
     });
 
     test('renders ikhfa nasal token 30 as Arabic nun with sukun and drops <foreign>', () {
@@ -83,7 +83,7 @@ void main() {
       // Split right between 'ل' (idx 6) and 'ل' (idx 7) or before 'aa' (idx 8)
       final res = TajweedPhonemeFormatter.formatTokens(tokens, settledCount: 8);
       expect(res.settled, 'بِسْمِ');
-      expect(res.tail, 'لّ\u064Eاهِ');
+      expect(res.tail, 'اللّ\u064Eهِ');
       expect(RegExp(r'^[\u064B-\u065F]').hasMatch(res.tail), isFalse);
       expect(RegExp(r'[A-Za-z]').hasMatch(res.full), isFalse);
     });

@@ -98,6 +98,22 @@ class TajweedPhonemeFormatter {
     return 'ء';
   }
 
+  static final RegExp _allahBareRe = RegExp(r'^ل\u0651\u064E\u0627ه([\u064E\u0650\u064F]?)$');
+  static final RegExp _lillahRe = RegExp(r'^ل\u0650ل\u0651\u064E\u0627ه([\u064E\u0650\u064F]?)$');
+  static final RegExp _prefixedAllahRe = RegExp(r'^([بوفك][\u064E\u0650\u064F])ل\u0651\u064E\u0627ه([\u064E\u0650\u064F]?)$');
+
+  /// Lossless orthographic polish for rendered phonetic words (never swaps
+  /// heard audio for canonical ayah text).
+  static String _polishArabicWord(String w) {
+    final mBare = _allahBareRe.firstMatch(w);
+    if (mBare != null) return 'الل\u0651\u064Eه${mBare.group(1) ?? ''}';
+    final mLillah = _lillahRe.firstMatch(w);
+    if (mLillah != null) return 'ل\u0650ل\u0651\u064Eه${mLillah.group(1) ?? ''}';
+    final mPref = _prefixedAllahRe.firstMatch(w);
+    if (mPref != null) return '${mPref.group(1)}الل\u0651\u064Eه${mPref.group(2) ?? ''}';
+    return w;
+  }
+
   /// Formats raw vocabulary unit IDs into pure RTL Arabic with harakat.
   ///
   /// When [wordBreakIndices] is provided, a space is inserted immediately
@@ -107,11 +123,19 @@ class TajweedPhonemeFormatter {
     Set<int> wordBreakIndices = const {},
   }) {
     if (ids.isEmpty) return '';
+    final words = <String>[];
     final buf = StringBuffer();
     var hasPrevConsonant = false;
     var needSpace = false;
     var atWordStart = true;
     int? prevVowel;
+
+    void flushWord() {
+      if (buf.isNotEmpty) {
+        words.add(_polishArabicWord(buf.toString()));
+        buf.clear();
+      }
+    }
 
     var i = 0;
     while (i < ids.length) {
@@ -135,7 +159,7 @@ class TajweedPhonemeFormatter {
         continue;
       }
       if (needSpace) {
-        buf.write(' ');
+        flushWord();
         needSpace = false;
       }
       if (isConsonant(id)) {
@@ -207,11 +231,15 @@ class TajweedPhonemeFormatter {
         i++;
       }
     }
-    return buf.toString().trim();
+    flushWord();
+    return words.join(' ').trim();
   }
 
   /// Formats a live stream of [TajweedToken]s into cleanly split [settled] and
   /// [tail] RTL Arabic strings snapped to word boundaries.
+  ///
+  /// Inserts clean spaces both at [wordBreakTokenIndices] and whenever the
+  /// acoustic gap between consecutive meaningful tokens is `>= 95 ms`.
   static FormattedPhonemeText formatTokens(
     List<TajweedToken> tokens, {
     int? settledCount,
@@ -222,22 +250,36 @@ class TajweedPhonemeFormatter {
       return const FormattedPhonemeText(settled: '', tail: '');
     }
     final allIds = [for (final t in tokens) t.id];
+    final effectiveBreaks = <int>{...wordBreakTokenIndices};
+    int? prevMeaningfulLastMs;
+    for (var i = 0; i < tokens.length; i++) {
+      final tok = tokens[i];
+      if (tok.id >= 2 && tok.id <= longUuId) {
+        if (prevMeaningfulLastMs != null && (tok.firstMs - prevMeaningfulLastMs) >= 95) {
+          effectiveBreaks.add(i);
+        }
+        prevMeaningfulLastMs = tok.lastMs;
+      } else if (tok.id == wordBarTokenId || tok.id == foreignId) {
+        prevMeaningfulLastMs = null;
+      }
+    }
+
     if (settledCount == null || settledCount <= 0) {
       return FormattedPhonemeText(
         settled: '',
-        tail: formatUnitIds(allIds, wordBreakIndices: wordBreakTokenIndices),
+        tail: formatUnitIds(allIds, wordBreakIndices: effectiveBreaks),
       );
     }
     if (settledCount >= tokens.length) {
       return FormattedPhonemeText(
-        settled: formatUnitIds(allIds, wordBreakIndices: wordBreakTokenIndices),
+        settled: formatUnitIds(allIds, wordBreakIndices: effectiveBreaks),
         tail: '',
       );
     }
 
     bool isBreakAt(int idx) {
       if (idx <= 0 || idx >= tokens.length) return false;
-      if (wordBreakTokenIndices.contains(idx)) return true;
+      if (effectiveBreaks.contains(idx)) return true;
       final prevId = tokens[idx - 1].id;
       return prevId == wordBarTokenId || prevId == foreignId;
     }
@@ -249,12 +291,12 @@ class TajweedPhonemeFormatter {
 
     final settledIds = allIds.sublist(0, split);
     final settledBreaks = <int>{
-      for (final b in wordBreakTokenIndices)
+      for (final b in effectiveBreaks)
         if (b < split) b,
     };
     final tailIds = allIds.sublist(split);
     final tailBreaks = <int>{
-      for (final b in wordBreakTokenIndices)
+      for (final b in effectiveBreaks)
         if (b > split) b - split,
     };
 

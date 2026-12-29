@@ -609,6 +609,8 @@ void main() {
       expect(ctrl.hidePolicy, ReciteHidePolicy.revealSettled);
       expect(ReciteHidePolicy.revealSettled.labelAr, 'كشف كلمة بكلمة');
       expect(ctrl.autoRetryOnNote, isFalse);
+      expect(ctrl.handsFreeOnMistake, isTrue);
+      expect(ctrl.showLiveMirror, isTrue);
       // Enter self-recite mode to verify exact resume point restores to verse 3 (idx 2).
       ctrl.enterSelfReciteMode();
       expect(ctrl.activeIdx, 2);
@@ -650,6 +652,86 @@ void main() {
       );
       expect(flags, isNotEmpty);
       expect(flags.any((f) => f.phoneticWordIndex == 3), isTrue);
+    });
+  });
+
+  group('Hands-free auto-detection, chatter trimming & formatter polish', () {
+    final w0 = [28, 31, 3, 32, 24, 2, 34, 8, 32, 11, 31, 4, 32]; // وَبِالْآخِرَةِ
+    final w1 = [27, 33, 25]; // هُمْ
+    final yuqinun = [29, 36, 22, 32, 26, 36, 26]; // يُوقِنُونَ
+    final follower = TajweedPlaceFollower(
+      surahNumber: 2,
+      ayahs: [
+        TajweedPlaceAyah(
+          verseNumber: 4,
+          displayWordCount: 3,
+          words: [
+            TajweedPlaceWord(index: 0, forms: [w0]),
+            TajweedPlaceWord(index: 1, forms: [w1]),
+            TajweedPlaceWord(index: 2, forms: [yuqinun]),
+          ],
+        ),
+      ],
+    );
+
+    test('trims 25+ tokens of leading chatter with zero pause before active ayah', () {
+      final chatter = <int>[
+        14, 31, 20, 33, 18, 31, 13, 32, 16, 31,
+        21, 32, 19, 33, 15, 31, 17, 32, 10, 31,
+        23, 33, 12, 31, 22, 32, 6, 31,
+      ];
+      final combined = [...chatter, ...w0, ...w1, ...yuqinun];
+      final tokens = [for (var i = 0; i < combined.length; i++) _tok(combined[i], i * 40)];
+      final res = follower.trackTokens(activeAyahIdx: 0, tokens: tokens, allowTaawudh: false);
+      expect(res.status, PlaceStatus.inAyah);
+      expect(res.isUnmatchedSpeech, isFalse);
+      expect(res.reachedEnd, isTrue);
+      expect(res.ayahStartTokenIdx, chatter.length);
+    });
+
+    test('separates <foreign> noise from clean unmatched wrong-ayah Arabic speech', () {
+      final noisyTokens = <TajweedToken>[
+        for (var i = 0; i < 6; i++)
+          TajweedToken(
+            id: i < 3 ? TajweedPhonemeFormatter.foreignId : 14,
+            name: '',
+            firstMs: i * 40,
+            peakMs: i * 40,
+            lastMs: i * 40 + 40,
+            confidence: 0.9,
+          ),
+      ];
+      final noiseRes = follower.trackTokens(activeAyahIdx: 0, tokens: noisyTokens, allowTaawudh: false);
+      expect(noiseRes.status, PlaceStatus.noise);
+
+      final wrongIds = [14, 31, 20, 33, 18, 31, 13, 32, 16, 31, 21, 32, 19, 33, 15, 31];
+      final wrongTokens = [for (var i = 0; i < wrongIds.length; i++) _tok(wrongIds[i], i * 40)];
+      final unmatchedRes = follower.trackTokens(activeAyahIdx: 0, tokens: wrongTokens, allowTaawudh: false);
+      expect(unmatchedRes.status, isNot(PlaceStatus.noise));
+      expect(unmatchedRes.isUnmatchedSpeech, isTrue);
+      expect(unmatchedRes.followedWordCount, 0);
+    });
+
+    test('TajweedPhonemeFormatter inserts timing-gap spaces and polishes اللَّه / لِلَّه', () {
+      final tokens = [
+        TajweedToken(id: 3, name: '', firstMs: 0, peakMs: 10, lastMs: 30, confidence: 0.99),
+        TajweedToken(id: 32, name: '', firstMs: 35, peakMs: 45, lastMs: 65, confidence: 0.99),
+        TajweedToken(id: 13, name: '', firstMs: 70, peakMs: 80, lastMs: 100, confidence: 0.99),
+        TajweedToken(id: 25, name: '', firstMs: 105, peakMs: 115, lastMs: 135, confidence: 0.99),
+        // 130 ms acoustic gap >= 95 ms -> clean space without wordBar or wordBreakTokenIndices!
+        TajweedToken(id: 24, name: '', firstMs: 265, peakMs: 275, lastMs: 295, confidence: 0.99),
+        TajweedToken(id: 24, name: '', firstMs: 300, peakMs: 310, lastMs: 330, confidence: 0.99),
+        TajweedToken(id: 34, name: '', firstMs: 335, peakMs: 345, lastMs: 365, confidence: 0.99),
+        TajweedToken(id: 27, name: '', firstMs: 370, peakMs: 380, lastMs: 400, confidence: 0.99),
+        TajweedToken(id: 32, name: '', firstMs: 405, peakMs: 415, lastMs: 435, confidence: 0.99),
+      ];
+      final formatted = TajweedPhonemeFormatter.formatTokens(tokens, settledCount: tokens.length);
+      expect(formatted.settled, contains(' '));
+      expect(formatted.settled, contains('الل\u0651\u064Eه\u0650'));
+
+      // لِلَّاهِ -> لِلَّهِ
+      final lillah = TajweedPhonemeFormatter.formatUnitIds([24, 32, 24, 24, 34, 27, 32]);
+      expect(lillah, 'ل\u0650ل\u0651\u064Eه\u0650');
     });
   });
 }

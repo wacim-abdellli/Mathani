@@ -127,9 +127,20 @@ class PlaceTrackResult {
     this.wordBreakTokenIndices = const {},
     this.effectiveStartWordIdx = 0,
     this.trailingUnmatchedTokens = 0,
+    this.ayahStartTokenIdx,
+    this.isUnmatchedSpeech = false,
   });
 
   final PlaceStatus status;
+
+  /// Original index in `tokens[]` where the active ayah begins after skipping
+  /// leading non-Quranic chatter / side-conversation tokens.
+  final int? ayahStartTokenIdx;
+
+  /// `true` when non-`<foreign>` Arabic speech has low similarity to the
+  /// active ayah and other scanned ayahs (should be routed to calibrated
+  /// evaluation rather than silently discarded as noise).
+  final bool isUnmatchedSpeech;
 
   /// Effective 0-based phonetic starting word used for alignment (`startWordIdx`,
   /// or `0` when the learner spontaneously restarted from word 0).
@@ -219,6 +230,29 @@ class _PrefixAlignResult {
   final int targetEnd; // exclusive index into `ref.units`
   final Set<int> wordBreakOrigIndices;
   final Map<int, int> wordStartOrigIndex; // global wordIdx -> original token idx
+
+  double get normalizedSim {
+    if (targetEnd <= 0) return 0.0;
+    return (1.0 - (distance / targetEnd)).clamp(0.0, 1.0);
+  }
+}
+
+class _FreeStartAlignResult {
+  const _FreeStartAlignResult({
+    required this.distance,
+    required this.targetEnd,
+    required this.startFlatIdx,
+    required this.startOrigIdx,
+    required this.wordBreakOrigIndices,
+    required this.wordStartOrigIndex,
+  });
+
+  final int distance;
+  final int targetEnd;
+  final int startFlatIdx;
+  final int startOrigIdx;
+  final Set<int> wordBreakOrigIndices;
+  final Map<int, int> wordStartOrigIndex;
 
   double get normalizedSim {
     if (targetEnd <= 0) return 0.0;
@@ -535,6 +569,128 @@ class TajweedPlaceFollower {
     );
   }
 
+  /// Semi-global alignment with **free leading skips** (`curr[0] = 0`) so
+  /// pre-recitation chatter or side conversation before the ayah starts carries
+  /// zero penalty. Strictly for onset/boundary tracking — never for judging.
+  _FreeStartAlignResult _alignFreeStart(
+    List<_FlatToken> heard,
+    _RefStream ref,
+  ) {
+    final offset = heard.length > 160 ? heard.length - 160 : 0;
+    final window = offset > 0 ? heard.sublist(offset) : heard;
+    final m = window.length;
+    final maxTarget = math.min(ref.units.length, math.min(m + 16, 220));
+    if (m == 0 || maxTarget == 0) {
+      return const _FreeStartAlignResult(
+        distance: 0,
+        targetEnd: 0,
+        startFlatIdx: 0,
+        startOrigIdx: 0,
+        wordBreakOrigIndices: {},
+        wordStartOrigIndex: {},
+      );
+    }
+
+    const int indelCost = 2;
+    final cols = maxTarget + 1;
+    // 0 = diag, 1 = up (skip heard token), 2 = left (skip target unit), 3 = free start
+    final trace = List<Uint8List>.generate(m + 1, (_) => Uint8List(cols));
+    var prev = Int32List(cols);
+    var curr = Int32List(cols);
+    for (var j = 0; j < cols; j++) {
+      prev[j] = j * indelCost;
+      trace[0][j] = j == 0 ? 3 : 2;
+    }
+
+    for (var i = 1; i <= m; i++) {
+      curr[0] = 0;
+      trace[i][0] = 3;
+      final hId = window[i - 1].id;
+      final tRow = trace[i];
+      for (var j = 1; j <= maxTarget; j++) {
+        final diagCost = prev[j - 1] + _unitSubCost(hId, ref.units[j - 1]);
+        final upCost = prev[j] + indelCost;
+        final leftCost = curr[j - 1] + indelCost;
+
+        var best = diagCost;
+        var dir = 0;
+        if (upCost < best) {
+          best = upCost;
+          dir = 1;
+        }
+        if (leftCost < best) {
+          best = leftCost;
+          dir = 2;
+        }
+        curr[j] = best;
+        tRow[j] = dir;
+      }
+      final tmp = prev;
+      prev = curr;
+      curr = tmp;
+    }
+
+    var bestJ = 1;
+    var bestCost = prev[1];
+    var bestScore = (1 * indelCost) - bestCost;
+    for (var j = 2; j <= maxTarget; j++) {
+      final cost = prev[j];
+      final score = (j * indelCost) - cost;
+      if (score > bestScore || (score == bestScore && cost < bestCost)) {
+        bestScore = score;
+        bestCost = cost;
+        bestJ = j;
+      }
+    }
+
+    final unitToHeard = Int32List(bestJ)..fillRange(0, bestJ, -1);
+    var i = m;
+    var j = bestJ;
+    var firstMatchedWindowIdx = m;
+    while (i > 0 && j > 0) {
+      final dir = trace[i][j];
+      if (dir == 3) break;
+      if (dir == 0) {
+        unitToHeard[j - 1] = i - 1;
+        firstMatchedWindowIdx = i - 1;
+        i--;
+        j--;
+      } else if (dir == 1) {
+        i--;
+      } else {
+        j--;
+      }
+    }
+
+    final startFlatIdx = (offset + firstMatchedWindowIdx).clamp(0, heard.length - 1);
+    final breaks = <int>{};
+    final wordStartsOrig = <int, int>{};
+    for (var w = 0; w < ref.wordCount; w++) {
+      final uStart = ref.wordStarts[w];
+      if (uStart >= bestJ) break;
+      var uEnd = (w + 1 < ref.wordCount) ? ref.wordStarts[w + 1] : ref.units.length;
+      if (uEnd > bestJ) uEnd = bestJ;
+      for (var u = uStart; u < uEnd; u++) {
+        final wi = unitToHeard[u];
+        if (wi >= 0) {
+          final origIdx = window[wi].origIndex;
+          wordStartsOrig[w] = origIdx;
+          if (w > 0) breaks.add(origIdx);
+          break;
+        }
+      }
+    }
+
+    return _FreeStartAlignResult(
+      distance: (bestCost / 2.0).round(),
+      targetEnd: bestJ,
+      startFlatIdx: startFlatIdx,
+      startOrigIdx: heard[startFlatIdx].origIndex,
+      wordBreakOrigIndices: breaks,
+      wordStartOrigIndex: wordStartsOrig,
+    );
+  }
+
   /// Detects if a learner stumbled on the first 1–3 words of [ayah] and
   /// restarted cleanly from word 0 inside the same utterance (e.g.
   /// *"ذَٰلِكَ الكِتَـ... ذَٰلِكَ الكِتَابُ لَا رَيْبَ"*).
@@ -674,7 +830,7 @@ class TajweedPlaceFollower {
       );
     }
 
-    if (tokens.length >= 4 && (foreignCount / tokens.length) >= 0.45) {
+    if (tokens.length >= 4 && (foreignCount / tokens.length) >= 0.40) {
       return PlaceTrackResult(
         status: PlaceStatus.noise,
         effectiveStartWordIdx: startWordIdx.clamp(0, math.max(0, active.wordCount - 1)),
@@ -699,6 +855,8 @@ class TajweedPlaceFollower {
     var bestRef = activePlusNextRef;
     var bestAlign = _alignPrefix(flat, activePlusNextRef);
     var openingWords = 0;
+    var flatForTracking = flat;
+    int? ayahStartTok;
 
     // Auto-detect spontaneous restart from word 0 during a mid-ayah retry!
     if (effectiveStart > 0 && flat.length >= 6) {
@@ -767,18 +925,58 @@ class TajweedPlaceFollower {
             ? bestAlign.wordStartOrigIndex[openingWords]
             : null;
 
+    // Free-start onset recovery after leading chatter / side conversation.
+    if (openingWords == 0 && bestAlign.normalizedSim < 0.65 && flat.length >= 6) {
+      final minMatchUnits = math.min(activeRef.units.length, 5);
+      final freeActive = _alignFreeStart(flat, activePlusNextRef);
+      var chosenFree = freeActive;
+      var choseFullReset = false;
+
+      if (effectiveStart > 0) {
+        final fullPlusNextRef = _buildRefStream([...fullActiveWords, ...nextWords]);
+        final fullMinMatch = math.min(_buildRefStream(fullActiveWords).units.length, 5);
+        final freeFull = _alignFreeStart(flat, fullPlusNextRef);
+        if (freeFull.startFlatIdx > 0 &&
+            freeFull.targetEnd >= fullMinMatch &&
+            freeFull.normalizedSim >= 0.72 &&
+            freeFull.normalizedSim > chosenFree.normalizedSim + 0.04) {
+          chosenFree = freeFull;
+          choseFullReset = true;
+        }
+      }
+
+      final activeMinTarget = choseFullReset
+          ? math.min(_buildRefStream(fullActiveWords).units.length, 5)
+          : minMatchUnits;
+      if (chosenFree.startFlatIdx > 0 &&
+          chosenFree.targetEnd >= activeMinTarget &&
+          chosenFree.normalizedSim >= 0.72 &&
+          chosenFree.normalizedSim > bestAlign.normalizedSim + 0.14) {
+        if (choseFullReset) {
+          effectiveStart = 0;
+          activeWords = fullActiveWords;
+          activeRef = _buildRefStream(activeWords);
+          activePlusNextRef = _buildRefStream([...fullActiveWords, ...nextWords]);
+        }
+        ayahStartTok = flat[chosenFree.startFlatIdx].origIndex;
+        flatForTracking = flat.sublist(chosenFree.startFlatIdx);
+        bestRef = activePlusNextRef;
+        bestAlign = _alignPrefix(flatForTracking, bestRef);
+      }
+    }
+
     // Detect clean restart from word 0 after a stumble on opening words.
     int? restartTok;
-    if (openingWords == 0) {
-      restartTok = _detectCleanRestartTokenIdx(ayah: active, flat: flat);
+    if (openingWords == 0 && ayahStartTok == null) {
+      restartTok = _detectCleanRestartTokenIdx(ayah: active, flat: flatForTracking);
     }
 
     // 2. Check wrong/skipped ayah (`jumpedAhead`) or earlier ayah (`earlierAyah`).
     //    Requires strong multi-word confirmation (at least 8 meaningful tokens,
     //    high similarity >= 0.74, and clear margin over active ayah).
     final activeSim = bestAlign.normalizedSim;
-    final enoughToCompare = flat.length >= 8;
-    if (openingWords == 0 && restartTok == null && enoughToCompare && activeSim < 0.60) {
+    final enoughToCompare = flatForTracking.length >= 8;
+    if (openingWords == 0 && ayahStartTok == null && restartTok == null && enoughToCompare && activeSim < 0.60) {
       var bestOtherIdx = -1;
       var bestOtherSim = 0.0;
       var bestOtherAlign = bestAlign;
@@ -788,7 +986,7 @@ class TajweedPlaceFollower {
         if (k == safeIdx) continue;
         final otherWords = _ayahWordLists(ayahs[k]);
         final otherRef = _buildRefStream(otherWords);
-        final otherAl = _alignPrefix(flat, otherRef);
+        final otherAl = _alignPrefix(flatForTracking, otherRef);
         final otherSim = otherAl.normalizedSim;
         // Require at least 2 words covered in the other ayah to avoid false jumps.
         final coveredWords =
@@ -809,12 +1007,25 @@ class TajweedPlaceFollower {
           wordBreakTokenIndices: bestOtherAlign.wordBreakOrigIndices,
         );
       }
-      if (flat.length >= 14 && activeSim < 0.36) {
-        return PlaceTrackResult(
-          status: PlaceStatus.noise,
-          wordBreakTokenIndices: bestAlign.wordBreakOrigIndices,
-        );
-      }
+    }
+
+    // Clean Arabic speech (low `<foreign>` ratio) that doesn't match the active
+    // ayah or any nearby ayah MUST NOT be discarded as `noise` — route it to
+    // calibrated evaluation so wrong-ayah attempts are caught cleanly.
+    if (ayahStartTok == null &&
+        openingWords == 0 &&
+        restartTok == null &&
+        flatForTracking.length >= 6 &&
+        bestAlign.normalizedSim < 0.45) {
+      return PlaceTrackResult(
+        status: PlaceStatus.inAyah,
+        followedWordCount: 0,
+        settledFollowedWordCount: 0,
+        currentWordIdx: effectiveStart,
+        reachedEnd: false,
+        effectiveStartWordIdx: effectiveStart,
+        isUnmatchedSpeech: true,
+      );
     }
 
     // 3. Determine active ayah word progress & whether learner crossed into next ayah (`wasl`).
@@ -839,7 +1050,7 @@ class TajweedPlaceFollower {
     var settledFollowed = 0;
     if (settledCount != null && settledCount > 0) {
       final settledLimit = settledCount.clamp(0, tokens.length);
-      final settledFlat = flat.where((t) => t.origIndex < settledLimit).toList();
+      final settledFlat = flatForTracking.where((t) => t.origIndex < settledLimit).toList();
       if (settledFlat.isNotEmpty) {
         final sAlign = _alignPrefix(settledFlat, bestRef);
         if (sAlign.normalizedSim >= 0.58) {
@@ -873,9 +1084,9 @@ class TajweedPlaceFollower {
             ? bestRef.wordStarts[gwLast + 1]
             : bestRef.units.length;
         final wLen = wEnd - wStart;
-        final flatIdx = flat.indexWhere((t) => t.origIndex == lastOrig);
+        final flatIdx = flatForTracking.indexWhere((t) => t.origIndex == lastOrig);
         if (flatIdx >= 0) {
-          final afterEnd = flat.length - (flatIdx + wLen);
+          final afterEnd = flatForTracking.length - (flatIdx + wLen);
           if (afterEnd > 0) trailingUnmatched = afterEnd;
         }
       }
@@ -906,7 +1117,7 @@ class TajweedPlaceFollower {
         reachedEnd &&
         overflowUnits >= 3 &&
         splitTokIdx != null) {
-      final overflowFlat = flat.where((t) => t.origIndex >= splitTokIdx).toList();
+      final overflowFlat = flatForTracking.where((t) => t.origIndex >= splitTokIdx).toList();
       final nextFirstRef =
           _buildRefStream(_ayahWordLists(ayahs[safeIdx + 1], preferCrossPrev: true));
       final overflowSlice = overflowFlat.length > nextFirstRef.units.length
@@ -923,6 +1134,7 @@ class TajweedPlaceFollower {
           leadingWordsToSkip: openingWords,
           openingEndTokenIdx: openingEndTok,
           restartTokenIdx: restartTok,
+          ayahStartTokenIdx: ayahStartTok,
           nextAyahIdx: safeIdx + 1,
           splitTokenIdx: splitTokIdx,
           waslBoundary: true,
@@ -948,6 +1160,7 @@ class TajweedPlaceFollower {
       leadingWordsToSkip: openingWords,
       openingEndTokenIdx: openingEndTok,
       restartTokenIdx: restartTok,
+      ayahStartTokenIdx: ayahStartTok,
       wordBreakTokenIndices: bestAlign.wordBreakOrigIndices,
       effectiveStartWordIdx: effectiveStart,
       trailingUnmatchedTokens: trailingUnmatched,
