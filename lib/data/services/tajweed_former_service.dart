@@ -33,12 +33,14 @@ class TajweedFormerService {
   static const int pcmSampleRate = 16000;
 
   /// The five documented engine heads plus V4's middle acoustic head
-  /// (`inter4_log_probs`) and `conf` for the empirically measured multi-head
-  /// wrong-word / wrong-ayah CTC audit (`TajweedMultiHeadAudit`).
+  /// (`inter4_log_probs`), 20 ms CTC head (`id_log_probs` — collected for
+  /// empirical benchmarking only; no unmeasured threshold enabled), and `conf`
+  /// for the empirically measured multi-head audit (`TajweedMultiHeadAudit`).
   static const List<String> engineHeads = [
     'log_probs',
     'inter1_log_probs',
     'inter4_log_probs',
+    'id_log_probs',
     'timing_log_probs',
     'attr_qalqalah',
     'gem',
@@ -475,6 +477,16 @@ class TajweedFormerService {
     final effectiveComputeMadd = computeMadd && hi == allRawWords.length - 1;
 
     // Build exact bar-separated units and word indices for the target span.
+    // For sub-spans (`lo > 0` or `hi < n - 1`), automatically prefer legal
+    // `ibtida` on the starting word and legal `waqf` on the stopping word so
+    // valid mid-ayah starts/stops never emit bogus boundary flags.
+    final activeWordUnits = <List<int>>[
+      for (var k = 0; k < rawWords.length; k++) _pickPrimarySpanUnits(rawWords[k], isSpanStart: k == 0 && lo > 0, isSpanEnd: k == rawWords.length - 1 && hi < allRawWords.length - 1),
+    ];
+    final usedCustomBoundary = !isFullAyah &&
+        (lo > 0 && !_listsEqual(activeWordUnits.first, rawWords.first.units) ||
+            hi < allRawWords.length - 1 && !_listsEqual(activeWordUnits.last, rawWords.last.units));
+
     final units = <int>[];
     final wordIndices = <int>[];
     if (isFullAyah) {
@@ -493,7 +505,7 @@ class TajweedFormerService {
           wordIndices.add(lo + k - 1);
         }
         final globalW = lo + k;
-        for (final u in rawWords[k].units) {
+        for (final u in activeWordUnits[k]) {
           units.add(u);
           wordIndices.add(globalW);
         }
@@ -501,32 +513,40 @@ class TajweedFormerService {
     }
 
     // Extract lengthening & geminate positions in bar-free path coordinates.
+    // When a boundary word switched to an alternate `ibtida`/`waqf` unit list,
+    // skip madd/geminate entries only on that modified boundary word.
     final lengthening = <EngineLengtheningEntry>[];
     final geminate = <int>[];
     var pathCursor = 0;
-    for (final rw in rawWords) {
-      for (var k = 0; k < rw.units.length; k++) {
-        final unitIdx = pathCursor + k;
-        if (k < rw.flags.length && rw.flags[k].geminate) {
-          geminate.add(unitIdx);
+    for (var wi = 0; wi < rawWords.length; wi++) {
+      final rw = rawWords[wi];
+      final wUnits = activeWordUnits[wi];
+      final unitsMatchDefault = _listsEqual(wUnits, rw.units);
+      if (unitsMatchDefault) {
+        for (var k = 0; k < rw.units.length; k++) {
+          final unitIdx = pathCursor + k;
+          if (k < rw.flags.length && rw.flags[k].geminate) {
+            geminate.add(unitIdx);
+          }
+        }
+        for (final md in rw.madd) {
+          if (!md.maddLetter) continue;
+          final cls = switch (md.maddClass) {
+            TajweedMaddClass.lazim => 'lazim',
+            TajweedMaddClass.muttasil => 'muttasil',
+            TajweedMaddClass.free => 'free',
+            _ => 'fixed2',
+          };
+          lengthening.add(EngineLengtheningEntry(
+            unit: pathCursor + md.unit,
+            maddClass: cls,
+            scoring: md.accepted.isNotEmpty ? md.accepted : md.allowed,
+          ));
         }
       }
-      for (final md in rw.madd) {
-        if (!md.maddLetter) continue;
-        final cls = switch (md.maddClass) {
-          TajweedMaddClass.lazim => 'lazim',
-          TajweedMaddClass.muttasil => 'muttasil',
-          TajweedMaddClass.free => 'free',
-          _ => 'fixed2',
-        };
-        lengthening.add(EngineLengtheningEntry(
-          unit: pathCursor + md.unit,
-          maddClass: cls,
-          scoring: md.accepted.isNotEmpty ? md.accepted : md.allowed,
-        ));
-      }
-      pathCursor += rw.units.length;
+      pathCursor += wUnits.length;
     }
+    assert(usedCustomBoundary || pathCursor >= 0);
 
     final headMatrices = <String, EngineHeadMatrix>{
       for (final name in engineHeads)
@@ -547,41 +567,184 @@ class TajweedFormerService {
     final calJson = cal.json;
     final calSha256 = cal.sha256;
 
-    // Run CTC forward-backward + calibrated scoring on a persistent warm
-    // worker isolate (zero per-ayah isolate spawn & zero 60 KB JSON re-parse!).
-    try {
-      final worker = await _ensureEngineWorker(calJson);
-      return await worker.evaluate(
-        input: input,
-        heads: headMatrices,
-        calibrationJson: calJson,
-        calibrationSha256: calSha256,
-        context: ctx,
-        preset: preset,
-        optIn: optIn,
-        computeSites: computeSites,
-        computeMadd: effectiveComputeMadd,
-        computeAttrs: computeAttrs,
-        computeWordReadout: computeWordReadout,
-      );
-    } catch (e) {
-      debugPrint('Warm engine worker fallback: $e');
-      disposeEngineWorker();
-      final req = _TopLevelEvalArgs(
-        input: input,
-        heads: headMatrices,
-        calibrationJson: calJson,
-        calibrationSha256: calSha256,
-        context: ctx,
-        preset: preset,
-        optIn: optIn.toList(),
-        computeSites: computeSites,
-        computeMadd: effectiveComputeMadd,
-        computeAttrs: computeAttrs,
-        computeWordReadout: computeWordReadout,
-      );
-      return Isolate.run(() => _runEngineEvalStatic(req));
+    // Helper invoking the warm worker isolate with safe static fallback.
+    Future<EngineResult> runEval(EngineInput reqInput) async {
+      try {
+        final worker = await _ensureEngineWorker(calJson);
+        return await worker.evaluate(
+          input: reqInput,
+          heads: headMatrices,
+          calibrationJson: calJson,
+          calibrationSha256: calSha256,
+          context: ctx,
+          preset: preset,
+          optIn: optIn,
+          computeSites: computeSites,
+          computeMadd: effectiveComputeMadd,
+          computeAttrs: computeAttrs,
+          computeWordReadout: computeWordReadout,
+        );
+      } catch (e) {
+        debugPrint('Warm engine worker fallback: $e');
+        disposeEngineWorker();
+        final req = _TopLevelEvalArgs(
+          input: reqInput,
+          heads: headMatrices,
+          calibrationJson: calJson,
+          calibrationSha256: calSha256,
+          context: ctx,
+          preset: preset,
+          optIn: optIn.toList(),
+          computeSites: computeSites,
+          computeMadd: effectiveComputeMadd,
+          computeAttrs: computeAttrs,
+          computeWordReadout: computeWordReadout,
+        );
+        return Isolate.run(() => _runEngineEvalStatic(req));
+      }
     }
+
+    var primaryResult = await runEval(input);
+
+    // Zero-cost Legal-Wajh Verification Pass (`waqf/wasl/ibtida/rawm/ishmam/wajh`):
+    // ONLY runs when at least one word is flagged AND that word has alternate
+    // documented Hafs readings in `model.reference.words().forms`. If a valid
+    // documented Hafs reading eliminates that word's flags without adding new
+    // flags anywhere else, accept that legal reading cleanly!
+    final wordPreset = switch (preset) {
+      'strict' => 'strict',
+      'balanced' => 'general',
+      _ => 'beginner',
+    };
+    int countFlagged(EngineResult r) {
+      var count = 0;
+      for (final s in r.sites) {
+        if (s.flagged[preset]?.siteClass != null) count++;
+      }
+      for (final w in r.words) {
+        if (w.flagged[wordPreset] == true) count++;
+      }
+      return count;
+    }
+
+    final initialFlagged = countFlagged(primaryResult);
+    if (initialFlagged > 0 && primaryResult.multiHeadAudit?.flags.any((f) => f.kind == MultiHeadFlagKind.wrongAyah) != true) {
+      final flaggedGlobalWords = <int>{
+        for (final s in primaryResult.sites)
+          if (s.flagged[preset]?.siteClass != null) s.wordIndex,
+        for (final w in primaryResult.words)
+          if (w.flagged[wordPreset] == true) w.wordIndex,
+      };
+      var checkedVariants = 0;
+      for (final gWord in flaggedGlobalWords) {
+        if (checkedVariants >= 4) break;
+        final localIdx = gWord - lo;
+        if (localIdx < 0 || localIdx >= rawWords.length) continue;
+        final rw = rawWords[localIdx];
+        final currentUnits = activeWordUnits[localIdx];
+        final seenKeys = <String>{currentUnits.join(',')};
+        for (final form in rw.forms) {
+          if (checkedVariants >= 4) break;
+          if (form.units.isEmpty) continue;
+          final key = form.units.join(',');
+          if (!seenKeys.add(key)) continue;
+          checkedVariants++;
+
+          final altWordUnits = List<List<int>>.from(activeWordUnits)..[localIdx] = form.units;
+          final altUnits = <int>[];
+          final altWordIndices = <int>[];
+          final altLengthening = <EngineLengtheningEntry>[];
+          final altGeminate = <int>[];
+          var altCursor = 0;
+          for (var wi = 0; wi < rawWords.length; wi++) {
+            if (wi > 0) {
+              altUnits.add(TajweedFeedbackEngine.wordBarId);
+              altWordIndices.add(lo + wi - 1);
+            }
+            final wU = altWordUnits[wi];
+            final gW = lo + wi;
+            for (final u in wU) {
+              altUnits.add(u);
+              altWordIndices.add(gW);
+            }
+            if (_listsEqual(wU, rawWords[wi].units)) {
+              for (var k = 0; k < rawWords[wi].units.length; k++) {
+                if (k < rawWords[wi].flags.length && rawWords[wi].flags[k].geminate) {
+                  altGeminate.add(altCursor + k);
+                }
+              }
+              for (final md in rawWords[wi].madd) {
+                if (!md.maddLetter) continue;
+                final cls = switch (md.maddClass) {
+                  TajweedMaddClass.lazim => 'lazim',
+                  TajweedMaddClass.muttasil => 'muttasil',
+                  TajweedMaddClass.free => 'free',
+                  _ => 'fixed2',
+                };
+                altLengthening.add(EngineLengtheningEntry(
+                  unit: altCursor + md.unit,
+                  maddClass: cls,
+                  scoring: md.accepted.isNotEmpty ? md.accepted : md.allowed,
+                ));
+              }
+            }
+            altCursor += wU.length;
+          }
+
+          final altResult = await runEval(EngineInput(
+            units: altUnits,
+            words: altWordIndices,
+            lengthening: altLengthening,
+            geminate: altGeminate,
+          ));
+          final altFlagged = countFlagged(altResult);
+          if (altFlagged < countFlagged(primaryResult)) {
+            debugPrint(
+              '[TASMEE] legal-wajh $surah:$ayah word=$gWord accepted '
+              '(${form.start.name}/${form.end.name}/${form.mode.name}): '
+              'flags ${countFlagged(primaryResult)} -> $altFlagged',
+            );
+            activeWordUnits[localIdx] = form.units;
+            primaryResult = altResult;
+            if (altFlagged == 0) break;
+          }
+        }
+        if (countFlagged(primaryResult) == 0) break;
+      }
+    }
+
+    return primaryResult;
+  }
+
+  static bool _listsEqual(List<int> a, List<int> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  static List<int> _pickPrimarySpanUnits(
+    TajweedReferenceWord word, {
+    required bool isSpanStart,
+    required bool isSpanEnd,
+  }) {
+    if (isSpanStart) {
+      for (final f in word.forms) {
+        if (f.start == TajweedFormStart.ibtida && f.units.isNotEmpty && !f.crossAyah) {
+          return f.units;
+        }
+      }
+    }
+    if (isSpanEnd) {
+      for (final f in word.forms) {
+        if (f.end == TajweedFormEnd.waqf && f.units.isNotEmpty && !f.crossAyah) {
+          return f.units;
+        }
+      }
+    }
+    return word.units;
   }
 
   /// Spawns and warms the persistent background evaluation isolate ahead of

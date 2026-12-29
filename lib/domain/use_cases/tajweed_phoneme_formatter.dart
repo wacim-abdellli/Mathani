@@ -102,16 +102,20 @@ class TajweedPhonemeFormatter {
   static final RegExp _lillahRe = RegExp(r'^ل\u0650ل\u0651\u064E\u0627ه([\u064E\u0650\u064F]?)$');
   static final RegExp _prefixedAllahRe = RegExp(r'^([بوفك][\u064E\u0650\u064F])ل\u0651\u064E\u0627ه([\u064E\u0650\u064F]?)$');
 
+  static final RegExp _vowelBeforeShaddaRe = RegExp(r'([\u064E\u0650\u064F\u064B\u064C\u064D])\u0651');
+
   /// Lossless orthographic polish for rendered phonetic words (never swaps
-  /// heard audio for canonical ayah text).
+  /// heard audio for canonical ayah text). Also enforces canonical Arabic
+  /// Unicode mark order (`shadda \u0651` before `harakah \u064E/\u0650/\u064F`).
   static String _polishArabicWord(String w) {
-    final mBare = _allahBareRe.firstMatch(w);
+    final ordered = w.replaceAllMapped(_vowelBeforeShaddaRe, (m) => '\u0651${m.group(1)}');
+    final mBare = _allahBareRe.firstMatch(ordered);
     if (mBare != null) return 'الل\u0651\u064Eه${mBare.group(1) ?? ''}';
-    final mLillah = _lillahRe.firstMatch(w);
+    final mLillah = _lillahRe.firstMatch(ordered);
     if (mLillah != null) return 'ل\u0650ل\u0651\u064Eه${mLillah.group(1) ?? ''}';
-    final mPref = _prefixedAllahRe.firstMatch(w);
+    final mPref = _prefixedAllahRe.firstMatch(ordered);
     if (mPref != null) return '${mPref.group(1)}الل\u0651\u064Eه${mPref.group(2) ?? ''}';
-    return w;
+    return ordered;
   }
 
   /// Formats raw vocabulary unit IDs into pure RTL Arabic with harakat.
