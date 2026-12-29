@@ -239,7 +239,8 @@ class TajweedPhonemeFormatter {
   /// [tail] RTL Arabic strings snapped to word boundaries.
   ///
   /// Inserts clean spaces both at [wordBreakTokenIndices] and whenever the
-  /// acoustic gap between consecutive meaningful tokens is `>= 95 ms`.
+  /// acoustic gap between consecutive meaningful tokens is `>= 320 ms`
+  /// (avoiding splitting intra-word CTC phoneme spikes spaced 100–220 ms apart).
   static FormattedPhonemeText formatTokens(
     List<TajweedToken> tokens, {
     int? settledCount,
@@ -255,7 +256,7 @@ class TajweedPhonemeFormatter {
     for (var i = 0; i < tokens.length; i++) {
       final tok = tokens[i];
       if (tok.id >= 2 && tok.id <= longUuId) {
-        if (prevMeaningfulLastMs != null && (tok.firstMs - prevMeaningfulLastMs) >= 95) {
+        if (prevMeaningfulLastMs != null && (tok.firstMs - prevMeaningfulLastMs) >= 320) {
           effectiveBreaks.add(i);
         }
         prevMeaningfulLastMs = tok.lastMs;

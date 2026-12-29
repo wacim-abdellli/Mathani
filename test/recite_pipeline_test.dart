@@ -7,6 +7,7 @@ import 'package:ayah_atlas/data/services/audio_playback_service.dart';
 import 'package:ayah_atlas/data/services/ayat_timing_service.dart';
 import 'package:ayah_atlas/data/services/canonical_asset_service.dart';
 import 'package:ayah_atlas/data/services/local_storage_service.dart';
+import 'package:ayah_atlas/data/services/tajweed_former_service.dart';
 import 'package:ayah_atlas/domain/models/quran_models.dart';
 import 'package:ayah_atlas/domain/use_cases/fsrs_and_recall.dart';
 import 'package:ayah_atlas/domain/use_cases/tajweed_feedback_engine.dart';
@@ -610,11 +611,12 @@ void main() {
       expect(ReciteHidePolicy.revealSettled.labelAr, 'كشف كلمة بكلمة');
       expect(ctrl.autoRetryOnNote, isFalse);
       expect(ctrl.handsFreeOnMistake, isTrue);
-      expect(ctrl.showLiveMirror, isTrue);
+      expect(ctrl.showLiveMirror, isFalse);
       // Enter self-recite mode to verify exact resume point restores to verse 3 (idx 2).
       ctrl.enterSelfReciteMode();
       expect(ctrl.activeIdx, 2);
       expect(ctrl.activeVerse?.verseNumber, 3);
+      expect(ctrl.isShowingResumedPrompt, isTrue);
       ctrl.dispose();
     });
 
@@ -712,26 +714,104 @@ void main() {
       expect(unmatchedRes.followedWordCount, 0);
     });
 
-    test('TajweedPhonemeFormatter inserts timing-gap spaces and polishes اللَّه / لِلَّه', () {
-      final tokens = [
-        TajweedToken(id: 3, name: '', firstMs: 0, peakMs: 10, lastMs: 30, confidence: 0.99),
-        TajweedToken(id: 32, name: '', firstMs: 35, peakMs: 45, lastMs: 65, confidence: 0.99),
-        TajweedToken(id: 13, name: '', firstMs: 70, peakMs: 80, lastMs: 100, confidence: 0.99),
-        TajweedToken(id: 25, name: '', firstMs: 105, peakMs: 115, lastMs: 135, confidence: 0.99),
-        // 130 ms acoustic gap >= 95 ms -> clean space without wordBar or wordBreakTokenIndices!
-        TajweedToken(id: 24, name: '', firstMs: 265, peakMs: 275, lastMs: 295, confidence: 0.99),
-        TajweedToken(id: 24, name: '', firstMs: 300, peakMs: 310, lastMs: 330, confidence: 0.99),
-        TajweedToken(id: 34, name: '', firstMs: 335, peakMs: 345, lastMs: 365, confidence: 0.99),
-        TajweedToken(id: 27, name: '', firstMs: 370, peakMs: 380, lastMs: 400, confidence: 0.99),
-        TajweedToken(id: 32, name: '', firstMs: 405, peakMs: 415, lastMs: 435, confidence: 0.99),
+    test('TajweedPhonemeFormatter keeps 180ms intra-word CTC gaps joined and splits on >= 320ms pauses', () {
+      // Intra-word 180 ms gap between بِسْمِ phonemes must NOT insert a bogus space!
+      final intraWord = [
+        TajweedToken(id: 3, name: '', firstMs: 0, peakMs: 10, lastMs: 20, confidence: 0.99),
+        TajweedToken(id: 32, name: '', firstMs: 200, peakMs: 210, lastMs: 220, confidence: 0.99),
+        TajweedToken(id: 13, name: '', firstMs: 380, peakMs: 390, lastMs: 400, confidence: 0.99),
+        TajweedToken(id: 25, name: '', firstMs: 560, peakMs: 570, lastMs: 580, confidence: 0.99),
+        TajweedToken(id: 32, name: '', firstMs: 740, peakMs: 750, lastMs: 760, confidence: 0.99),
       ];
-      final formatted = TajweedPhonemeFormatter.formatTokens(tokens, settledCount: tokens.length);
+      final joined = TajweedPhonemeFormatter.formatTokens(intraWord, settledCount: intraWord.length);
+      expect(joined.settled.contains(' '), isFalse);
+
+      // Genuine 360 ms pause (>= 320 ms) splits cleanly between words and polishes اللَّه.
+      final withPause = [
+        ...intraWord,
+        TajweedToken(id: 24, name: '', firstMs: 1120, peakMs: 1130, lastMs: 1140, confidence: 0.99),
+        TajweedToken(id: 24, name: '', firstMs: 1200, peakMs: 1210, lastMs: 1220, confidence: 0.99),
+        TajweedToken(id: 34, name: '', firstMs: 1280, peakMs: 1290, lastMs: 1300, confidence: 0.99),
+        TajweedToken(id: 27, name: '', firstMs: 1360, peakMs: 1370, lastMs: 1380, confidence: 0.99),
+        TajweedToken(id: 32, name: '', firstMs: 1440, peakMs: 1450, lastMs: 1460, confidence: 0.99),
+      ];
+      final formatted = TajweedPhonemeFormatter.formatTokens(withPause, settledCount: withPause.length);
       expect(formatted.settled, contains(' '));
       expect(formatted.settled, contains('الل\u0651\u064Eه\u0650'));
 
       // لِلَّاهِ -> لِلَّهِ
       final lillah = TajweedPhonemeFormatter.formatUnitIds([24, 32, 24, 24, 34, 27, 32]);
       expect(lillah, 'ل\u0650ل\u0651\u064Eه\u0650');
+    });
+
+    test('PreRollSpeechGate blocks silence & haptic mute spikes, then flushes 400ms pre-roll cleanly', () {
+      final gate = PreRollSpeechGate(sampleRate: 16000, preRollMs: 400, speechLevelThreshold: 0.045, sustainMs: 40);
+      final chunk = Int16List(320); // 20 ms at 16 kHz
+      final t0 = DateTime(2026, 12, 29, 19, 0, 0);
+
+      // Pure silence stays closed (zero phantom audio pushed).
+      expect(gate.ingest(chunk, levelOverride: 0.01, now: t0), isEmpty);
+      expect(gate.isOpen, isFalse);
+
+      // Haptic vibration spike during 380 ms mute window is completely dropped.
+      gate.reset(muteFor: const Duration(milliseconds: 380));
+      expect(gate.ingest(chunk, levelOverride: 0.95, now: DateTime.now()), isEmpty);
+      expect(gate.isOpen, isFalse);
+
+      // After mute expires, buffer pre-roll then sustain 40 ms of speech -> flushes pre-roll + onset!
+      final afterMute = DateTime.now().add(const Duration(milliseconds: 500));
+      expect(gate.ingest(Int16List.fromList([1, ...List.filled(319, 0)]), levelOverride: 0.01, now: afterMute), isEmpty);
+      expect(gate.ingest(Int16List.fromList([2, ...List.filled(319, 0)]), levelOverride: 0.12, now: afterMute), isEmpty);
+      final flushed = gate.ingest(Int16List.fromList([3, ...List.filled(319, 0)]), levelOverride: 0.12, now: afterMute);
+      expect(gate.isOpen, isTrue);
+      expect(flushed.length, 3);
+      expect(flushed.map((c) => c[0]).toList(), [1, 2, 3]);
+    });
+
+    test('Surah Al-Humazah regression: reciting Ayah 1 while resumed at Ayah 4 returns earlierAyah(0) then passes cleanly', () {
+      // Split each ayah into multi-word phonetic entries (matching real reference.words()).
+      final a1w = [
+        [28, 31, 29, 24, 33], // وَيْلٌ
+        [24, 32, 23, 33, 24, 32], // لِّكُلِّ
+        [27, 33, 25, 31, 12, 31, 4, 32], // هُمَزَةٍ
+        [24, 33, 25, 31, 12, 31, 27], // لُّمَزَةٍ
+      ];
+      final a2w = [
+        [2, 31, 24, 31, 9, 35], // الَّذِي
+        [6, 31, 25, 31, 19, 31], // جَمَعَ
+        [25, 34, 24, 31], // مَالًا
+        [28, 31, 19, 31, 10, 31, 10, 31], // وَعَدَّدَهُ
+      ];
+      final a3w = [
+        [29, 31, 7, 13, 31, 3, 33], // يَحْسَبُ
+        [2, 31, 26, 31], // أَنَّ
+        [25, 34, 24, 31, 27, 33], // مَالَهُ
+        [2, 31, 8, 31, 24, 31, 27, 33], // أَخْلَدَهُ
+      ];
+      final a4w = [
+        [23, 31, 24, 31, 34], // كَلَّا
+        [24, 31, 29, 33, 30, 3, 31, 9, 31, 26, 31, 26, 31], // لَيُنبَذَنَّ
+        [21, 32], // فِي
+        [24, 31, 7, 33, 18, 31, 25, 31, 4, 32], // الْحُطَمَةِ
+      ];
+      TajweedPlaceAyah mkAyah(int vNum, List<List<int>> ws) => TajweedPlaceAyah(
+            verseNumber: vNum,
+            displayWordCount: ws.length,
+            words: [for (var i = 0; i < ws.length; i++) TajweedPlaceWord(index: i, forms: [ws[i]])],
+          );
+      final humazah = TajweedPlaceFollower(
+        surahNumber: 104,
+        ayahs: [mkAyah(1, a1w), mkAyah(2, a2w), mkAyah(3, a3w), mkAyah(4, a4w)],
+      );
+      final a1Flat = [for (final w in a1w) ...w];
+      final tokens = [for (var i = 0; i < a1Flat.length; i++) _tok(a1Flat[i], i * 40)];
+      final fromResumed4 = humazah.trackTokens(activeAyahIdx: 3, tokens: tokens, allowTaawudh: false);
+      expect(fromResumed4.status, PlaceStatus.earlierAyah);
+      expect(fromResumed4.nextAyahIdx, 0);
+
+      final retrackedAt1 = humazah.trackTokens(activeAyahIdx: 0, tokens: tokens, allowTaawudh: false);
+      expect(retrackedAt1.status, PlaceStatus.inAyah);
+      expect(retrackedAt1.reachedEnd, isTrue);
     });
   });
 }

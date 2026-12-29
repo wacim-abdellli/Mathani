@@ -901,6 +901,95 @@ class PcmTakeBuffer {
   }
 }
 
+/// Lightweight 400 ms pre-roll energy gate with haptic-vibration mute cooldown.
+///
+/// Keeps `TajweedSession` and `PcmTakeBuffer` completely idle during pure
+/// silence and mutes the phone's `HapticFeedback.heavyImpact()` buzz right after
+/// a mistake alert so zero phantom tokens (e.g. `لَ ه و`) ever leak into the
+/// live stream. When genuine speech starts (`level >= speechLevelThreshold`
+/// sustained for `sustainMs`), flushes up to `preRollMs` of preceding audio so
+/// soft opening consonants are never clipped.
+class PreRollSpeechGate {
+  PreRollSpeechGate({
+    this.sampleRate = TajweedFormerService.pcmSampleRate,
+    this.preRollMs = 400,
+    this.speechLevelThreshold = 0.045,
+    this.sustainMs = 40,
+  });
+
+  final int sampleRate;
+  final int preRollMs;
+  final double speechLevelThreshold;
+  final int sustainMs;
+
+  final List<Int16List> _preRoll = [];
+  int _preRollSamples = 0;
+  int _sustainedSamples = 0;
+  bool _isOpen = false;
+  DateTime? _mutedUntil;
+
+  bool get isOpen => _isOpen;
+
+  bool get isMuted =>
+      _mutedUntil != null && DateTime.now().isBefore(_mutedUntil!);
+
+  void reset({Duration? muteFor}) {
+    _preRoll.clear();
+    _preRollSamples = 0;
+    _sustainedSamples = 0;
+    _isOpen = false;
+    _mutedUntil = muteFor == null ? null : DateTime.now().add(muteFor);
+  }
+
+  /// Opens the gate immediately without waiting for energy onset (used when
+  /// seeding `wasl` carry-over PCM from the previous ayah).
+  void openImmediately() {
+    _mutedUntil = null;
+    _isOpen = true;
+    _preRoll.clear();
+    _preRollSamples = 0;
+    _sustainedSamples = 0;
+  }
+
+  List<Int16List> ingest(
+    Int16List samples, {
+    double? levelOverride,
+    DateTime? now,
+  }) {
+    if (samples.isEmpty) return const [];
+    final t = now ?? DateTime.now();
+    if (_mutedUntil != null) {
+      if (t.isBefore(_mutedUntil!)) return const [];
+      _mutedUntil = null;
+    }
+    if (_isOpen) return [samples];
+
+    _preRoll.add(samples);
+    _preRollSamples += samples.length;
+    final maxPreRollSamples = (preRollMs * sampleRate) ~/ 1000;
+    while (_preRollSamples > maxPreRollSamples && _preRoll.length > 1) {
+      _preRollSamples -= _preRoll.removeAt(0).length;
+    }
+
+    final lvl = levelOverride ?? ContinuousPcmMic.computeNormalizedLevel(samples);
+    if (lvl >= speechLevelThreshold) {
+      _sustainedSamples += samples.length;
+    } else {
+      _sustainedSamples = 0;
+    }
+
+    final minSustainSamples = (sustainMs * sampleRate) ~/ 1000;
+    if (_sustainedSamples >= minSustainSamples) {
+      _isOpen = true;
+      final out = List<Int16List>.from(_preRoll);
+      _preRoll.clear();
+      _preRollSamples = 0;
+      return out;
+    }
+    return const [];
+  }
+}
+
 // ---- Top-level static fallback (never captures `this`!) ----
 
 class _TopLevelEvalArgs {
