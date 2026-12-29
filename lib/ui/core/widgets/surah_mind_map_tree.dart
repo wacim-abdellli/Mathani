@@ -1219,7 +1219,18 @@ class _SurahMindMapTreeState extends State<SurahMindMapTree> {
                     borderRadius: BorderRadius.circular(compact ? 18 : 24),
                     child: InkWell(
                       borderRadius: BorderRadius.circular(compact ? 18 : 24),
-                      onTap: () => isHidden ? widget.onPeekVerse(vNum) : widget.onPlayVerse(vNum),
+                      onTap: () {
+                        final bId = _verseBranchId[vNum];
+                        if (bId != null && widget.onVisibleVerseChanged != null) {
+                          _lastReportedVerse = vNum;
+                          widget.onVisibleVerseChanged!(vNum, bId);
+                        }
+                        if (isHidden) {
+                          widget.onPeekVerse(vNum);
+                        } else {
+                          widget.onPlayVerse(vNum);
+                        }
+                      },
                       onLongPress: () {
                         final v = _verseMap[vNum];
                         if (v != null && widget.onInspectVerse != null) {
@@ -2104,7 +2115,18 @@ class _SurahMindMapTreeState extends State<SurahMindMapTree> {
                             borderRadius: BorderRadius.circular(16),
                             child: InkWell(
                               borderRadius: BorderRadius.circular(16),
-                              onTap: () => isHidden ? widget.onPeekVerse(vNum) : widget.onPlayVerse(vNum),
+                              onTap: () {
+                        final bId = _verseBranchId[vNum];
+                        if (bId != null && widget.onVisibleVerseChanged != null) {
+                          _lastReportedVerse = vNum;
+                          widget.onVisibleVerseChanged!(vNum, bId);
+                        }
+                        if (isHidden) {
+                          widget.onPeekVerse(vNum);
+                        } else {
+                          widget.onPlayVerse(vNum);
+                        }
+                      },
                               onLongPress: () => widget.onInspectVerse?.call(raw, sw),
                               child: Container(
                                 width: double.infinity,
@@ -2858,6 +2880,8 @@ class _SurahMindMapTreeState extends State<SurahMindMapTree> {
         if (n is UserScrollNotification) {
           _userScrolled = true;
         } else if (n is ScrollEndNotification && _userScrolled) {
+          _reportVisibleVerseFromOffset(n.metrics.pixels);
+        } else if (n is ScrollUpdateNotification && _userScrolled && n.dragDetails != null) {
           _reportVisibleVerseFromOffset(n.metrics.pixels);
         }
         return false;

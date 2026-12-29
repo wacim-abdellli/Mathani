@@ -33,6 +33,7 @@ class LinearSurahReaderScreen extends StatefulWidget {
 
 class _LinearSurahReaderScreenState extends State<LinearSurahReaderScreen> {
   final ScrollController _scrollCtrl = ScrollController();
+  final Map<int, GlobalKey> _verseKeys = {};
   List<CanonicalVerse> _verses = [];
   bool _loading = true;
   int? _focusedVerse;
@@ -40,6 +41,30 @@ class _LinearSurahReaderScreenState extends State<LinearSurahReaderScreen> {
 
   AppViewModel get vm => widget.vm;
   AtlasPalette get p => widget.palette;
+
+  GlobalKey _keyForVerse(int verseNum) =>
+      _verseKeys.putIfAbsent(verseNum, GlobalKey.new);
+
+  int? _topmostVisibleVerse() {
+    int? bestVerse;
+    double bestDist = double.infinity;
+    const anchorTopY = 140.0;
+    for (final entry in _verseKeys.entries) {
+      final ctx = entry.value.currentContext;
+      if (ctx == null || !ctx.mounted) continue;
+      final ro = ctx.findRenderObject();
+      if (ro is! RenderBox || !ro.hasSize || !ro.attached) continue;
+      final y = ro.localToGlobal(Offset.zero).dy;
+      final bottom = y + ro.size.height;
+      if (bottom < anchorTopY - 12 || y > 900) continue;
+      final dist = (y - anchorTopY).abs();
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestVerse = entry.key;
+      }
+    }
+    return bestVerse;
+  }
 
   @override
   void initState() {
@@ -50,6 +75,7 @@ class _LinearSurahReaderScreenState extends State<LinearSurahReaderScreen> {
 
   @override
   void dispose() {
+    vm.flushReadingPosition();
     _scrollCtrl.dispose();
     super.dispose();
   }
@@ -209,14 +235,16 @@ class _LinearSurahReaderScreenState extends State<LinearSurahReaderScreen> {
                     child: _loading
                         ? const Center(child: CircularProgressIndicator())
                         : NotificationListener<ScrollEndNotification>(
-                            onNotification: (n) {
+                            onNotification: (_) {
                               if (_verses.isNotEmpty) {
-                                final estIdx = (n.metrics.pixels / 108.0).round().clamp(0, _verses.length - 1);
-                                vm.recordReadingPosition(
-                                  surahNumber: widget.entry.surahNumber,
-                                  verseNumber: _verses[estIdx].verseNumber,
-                                  mode: MapViewMode.linear,
-                                );
+                                final exact = _topmostVisibleVerse();
+                                if (exact != null) {
+                                  vm.recordReadingPosition(
+                                    surahNumber: widget.entry.surahNumber,
+                                    verseNumber: exact,
+                                    mode: MapViewMode.linear,
+                                  );
+                                }
                               }
                               return false;
                             },
@@ -231,6 +259,7 @@ class _LinearSurahReaderScreenState extends State<LinearSurahReaderScreen> {
                                 final isFocus = _focusedVerse == v.verseNumber;
                                 final bookmarked = vm.isBookmarked(v.surahNumber, v.verseNumber);
                                 return AtlasSurfaceCard(
+                                  key: _keyForVerse(v.verseNumber),
                                   palette: p,
                                   margin: const EdgeInsets.only(bottom: 8),
                                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -242,7 +271,14 @@ class _LinearSurahReaderScreenState extends State<LinearSurahReaderScreen> {
                                       ? p.playingGlow
                                       : (isFocus ? p.brandAccent : p.borderSubtle),
                                   borderWidth: isPlaying || isFocus ? 1.8 : 1.0,
-                                  onTap: () => vm.playCatalogVerse(widget.entry, v.verseNumber),
+                                  onTap: () {
+                                    vm.recordReadingPosition(
+                                      surahNumber: widget.entry.surahNumber,
+                                      verseNumber: v.verseNumber,
+                                      mode: MapViewMode.linear,
+                                    );
+                                    vm.playCatalogVerse(widget.entry, v.verseNumber);
+                                  },
                                   child: Row(
                                     crossAxisAlignment: CrossAxisAlignment.center,
                                     children: [

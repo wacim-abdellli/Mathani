@@ -273,7 +273,23 @@ class AppViewModel extends ChangeNotifier {
   }
 
   void continueLastBranch() {
-    openSurah(lastSurah, focusBranch: lastBranch?.branchId);
+    final savedPos = readingPositionFor(lastSurah.surahNumber);
+    final savedVerse = (savedPos != null && savedPos.verseNumber > 1) ? savedPos.verseNumber : null;
+    String? targetBranch = savedPos?.branchId ?? lastBranch?.branchId;
+    if (savedVerse != null) {
+      for (final b in lastSurah.branches) {
+        final r = isWarsh ? b.warshRange : b.hafsRange;
+        if (savedVerse >= r.$1 && savedVerse <= r.$2) {
+          targetBranch = b.branchId;
+          break;
+        }
+      }
+    }
+    openSurah(
+      lastSurah,
+      focusBranch: targetBranch,
+      focusVerse: savedVerse,
+    );
   }
 
   void _recordLastPosition(int surahNumber, String? branchId) {

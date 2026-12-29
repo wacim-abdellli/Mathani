@@ -313,7 +313,8 @@ class _TreeStudyScreenState extends State<TreeStudyScreen> {
       _isScrolledDown = false;
       _highlightedVerse = null;
     }
-    if (vm.pendingJumpVerse != null && !vm.loadingVerses && vm.verses.isNotEmpty) {
+    final hasPendingJump = vm.pendingJumpVerse != null;
+    if (hasPendingJump && !vm.loadingVerses && vm.verses.isNotEmpty) {
       final targetVerse = vm.consumePendingJumpVerse()!;
       _resumeBannerDismissed = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -323,7 +324,8 @@ class _TreeStudyScreenState extends State<TreeStudyScreen> {
       });
     }
     final savedPos = vm.readingPositionFor(vm.activeSurah.surahNumber);
-    final showResumeBanner = !_resumeBannerDismissed &&
+    final showResumeBanner = !hasPendingJump &&
+        !_resumeBannerDismissed &&
         !_isScrolledDown &&
         savedPos != null &&
         savedPos.verseNumber > 1;
@@ -583,16 +585,21 @@ class _TreeStudyScreenState extends State<TreeStudyScreen> {
             Expanded(
               child: NotificationListener<ScrollNotification>(
                 onNotification: (n) {
-                  if (n.metrics.axis == Axis.vertical) {
-                    final scrolled = n.metrics.pixels > 90;
-                    if (scrolled != _isScrolledDown) {
-                      setState(() => _isScrolledDown = scrolled);
-                    }
+                  // Only dismiss the resume banner once scrolled well past the top
+                  // (never re-expand it mid-scroll, preventing viewport height oscillation/flicker).
+                  if (n is UserScrollNotification &&
+                      n.metrics.axis == Axis.vertical &&
+                      n.metrics.pixels > 160 &&
+                      !_resumeBannerDismissed) {
+                    setState(() {
+                      _isScrolledDown = true;
+                      _resumeBannerDismissed = true;
+                    });
                   }
                   return false;
                 },
                 child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 240),
+                  duration: const Duration(milliseconds: 220),
                   switchInCurve: Curves.easeOutCubic,
                   switchOutCurve: Curves.easeInCubic,
                   transitionBuilder: (child, anim) => FadeTransition(
@@ -600,7 +607,7 @@ class _TreeStudyScreenState extends State<TreeStudyScreen> {
                     child: child,
                   ),
                   child: KeyedSubtree(
-                    key: ValueKey('mode-${vm.loadingVerses ? "load" : vm.viewMode.name}'),
+                    key: ValueKey('mode-${vm.viewMode.name}'),
                     child: vm.loadingVerses
                   ? const Center(child: CircularProgressIndicator())
                   : vm.loadError != null
