@@ -1,0 +1,152 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub release tag (e.g. v0.1.0-ios) to attach the IPA to"
+        required: false
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build_ios_ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter 3.50.4
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.4"
+          channel: stable
+          cache: true
+
+      - name: Enable Swift Package Manager
+        run: flutter config --enable-swift-package-manager
+
+      - name: Check Xcode & Flutter environment
+        run: |
+          xcodebuild -version
+          flutter --version
+
+      - name: Restore gitignored Quran Lab key
+        env:
+          QURANLAB_KEY: ${{ secrets.QURANLAB_KEY }}
+        run: |
+          if [ -z "$QURANLAB_KEY" ]; then
+            echo "::error::Missing GitHub Secret QURANLAB_KEY. Add it in Repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          python3 -c 'import json, os; open("quranlab.json","w").write(json.dumps({"QURANLAB_KEY": os.environ["QURANLAB_KEY"]}))'
+
+      - name: Restore gitignored Quran DB & Mushaf fonts
+        env:
+          MATHANI_ASSETS_URL: ${{ secrets.MATHANI_ASSETS_URL }}
+          MATHANI_ASSETS_AUTH_HEADER: ${{ secrets.MATHANI_ASSETS_AUTH_HEADER }}
+        run: |
+          mkdir -p assets/data assets/fonts
+          if [ -f assets/data/quran_canonical_v3.db ] && [ -f assets/fonts/hafs.18.ttf ]; then
+            echo "Licensed assets already present."
+          elif [ -n "$MATHANI_ASSETS_URL" ]; then
+            if [ -n "$MATHANI_ASSETS_AUTH_HEADER" ]; then
+              curl -fsSL -H "$MATHANI_ASSETS_AUTH_HEADER" "$MATHANI_ASSETS_URL" -o /tmp/mathani-assets.tar.gz
+            else
+              curl -fsSL "$MATHANI_ASSETS_URL" -o /tmp/mathani-assets.tar.gz
+            fi
+            tar -xzf /tmp/mathani-assets.tar.gz -C .
+            rm -f /tmp/mathani-assets.tar.gz
+          else
+            echo "::error::Missing gitignored assets/data/quran_canonical_v3.db and assets/fonts/*.ttf. Add MATHANI_ASSETS_URL secret (optional MATHANI_ASSETS_AUTH_HEADER) pointing to a private tar.gz containing assets/data/quran_canonical_v3.db and assets/fonts/*.ttf."
+            exit 1
+          fi
+          ls -lh assets/data/quran_canonical_v3.db assets/fonts/*.ttf
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Verify static analysis & engine vectors
+        run: |
+          flutter analyze --no-fatal-infos
+          flutter test test/tajweed_feedback_engine_test.dart test/tajweed_multihead_audit_test.dart test/quran_word_aligner_test.dart
+
+      - name: Determine signing mode
+        id: sign
+        env:
+          IOS_CERT_P12_BASE64: ${{ secrets.IOS_CERT_P12_BASE64 }}
+          IOS_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+          IOS_EXPORT_OPTIONS_PLIST_BASE64: ${{ secrets.IOS_EXPORT_OPTIONS_PLIST_BASE64 }}
+        run: |
+          if [ -n "$IOS_CERT_P12_BASE64" ] && [ -n "$IOS_PROVISION_PROFILE_BASE64" ] && [ -n "$IOS_EXPORT_OPTIONS_PLIST_BASE64" ]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build signed IPA (Apple Developer certificate)
+        if: steps.sign.outputs.signed == 'true'
+        env:
+          IOS_CERT_P12_BASE64: ${{ secrets.IOS_CERT_P12_BASE64 }}
+          IOS_CERT_PASSWORD: ${{ secrets.IOS_CERT_PASSWORD }}
+          IOS_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+          IOS_EXPORT_OPTIONS_PLIST_BASE64: ${{ secrets.IOS_EXPORT_OPTIONS_PLIST_BASE64 }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          echo "$IOS_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$IOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          echo "$IOS_PROVISION_PROFILE_BASE64" | base64 --decode > ~/Library/MobileDevice/Provisioning\ Profiles/mathani.mobileprovision
+          echo "$IOS_EXPORT_OPTIONS_PLIST_BASE64" | base64 --decode > "$RUNNER_TEMP/ExportOptions.plist"
+
+          flutter build ipa --release \
+            --export-options-plist="$RUNNER_TEMP/ExportOptions.plist" \
+            --dart-define-from-file=quranlab.json
+
+          mkdir -p out
+          cp build/ios/ipa/*.ipa out/Mathani-ios-signed.ipa
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/ExportOptions.plist"
+
+      - name: Build unsigned IPA (for AltStore / Sideloadly / Feather)
+        if: steps.sign.outputs.signed == 'false'
+        run: |
+          flutter build ios --release --no-codesign --dart-define-from-file=quranlab.json
+          rm -rf build/ipa_stage out
+          mkdir -p build/ipa_stage/Payload out
+          cp -R build/ios/iphoneos/Runner.app build/ipa_stage/Payload/Runner.app
+          cd build/ipa_stage
+          zip -qry ../../out/Mathani-ios-unsigned.ipa Payload
+          cd ../..
+          ls -lh out/Mathani-ios-unsigned.ipa
+
+      - name: Clean temporary secret files
+        if: always()
+        run: rm -f quranlab.json
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mathani-iOS-IPA
+          path: out/*.ipa
+          retention-days: 30
+
+      - name: Publish to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.release_tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.release_tag || github.ref_name }}
+          name: "Mathani iOS (${{ github.event.inputs.release_tag || github.ref_name }})"
+          files: out/*.ipa
+          generate_release_notes: true

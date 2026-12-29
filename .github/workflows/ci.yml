@@ -14,7 +14,7 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: "3.38.7"
+          flutter-version: "3.50.4"
           channel: stable
 
       - name: Install dependencies
@@ -23,5 +23,20 @@ jobs:
       - name: Static analysis
         run: flutter analyze
 
-      - name: Run domain & logic unit tests
-        run: flutter test test/widget_test.dart
+      - name: Run unit & engine vector tests
+        run: |
+          flutter test \
+            test/tajweed_feedback_engine_test.dart \
+            test/tajweed_multihead_audit_test.dart \
+            test/tajweed_phoneme_formatter_test.dart \
+            test/quran_word_aligner_test.dart \
+            test/recite_pipeline_test.dart \
+            test/recite_buffer_test.dart \
+            test/daily_plan_engine_test.dart \
+            test/thematic_atlas_catalog_test.dart \
+            test/branch_quiz_engine_test.dart \
+            test/quiz_academy_engine_test.dart \
+            test/muqattaat_hub_badge_test.dart \
+            test/qua_word_timing_service_test.dart \
+            test/word_timing_service_test.dart \
+            test/widget_test.dart
