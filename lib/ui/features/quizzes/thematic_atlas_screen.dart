@@ -352,15 +352,7 @@ class _ThematicAtlasScreenState extends State<ThematicAtlasScreen> {
                               padding: const EdgeInsets.all(14),
                               borderRadius: AtlasRadii.md,
                               borderColor: sw.stroke.withValues(alpha: 0.45),
-                              onTap: () {
-                                Navigator.pop(context);
-                                vm.openSurahByNumber(
-                                  v.surahNumber,
-                                  mode: MapViewMode.tree,
-                                  focusVerse: v.verseNumber,
-                                );
-                              },
-                              onLongPress: () => _openVerseTafsir(v, sw),
+                              onTap: () => _openVerseTafsir(v, sw),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
@@ -380,9 +372,9 @@ class _ThematicAtlasScreenState extends State<ThematicAtlasScreen> {
                                       ),
                                       const Spacer(),
                                       Text(
-                                        'اضغط للشجرة • مطوّلاً للتفسير',
+                                        'اضغط للتفسير',
                                         style: TextStyle(
-                                          fontSize: 10.0,
+                                          fontSize: 10.5,
                                           color: p.textMuted,
                                           fontWeight: FontWeight.w600,
                                         ),
