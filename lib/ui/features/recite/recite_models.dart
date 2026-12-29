@@ -65,8 +65,8 @@ enum ReciteRhythm {
 
 /// Visibility policy for ayah word chips during recitation.
 enum ReciteHidePolicy {
-  /// Default: reveals words neutrally as **settled** tokens track through them.
-  revealSettled('كشف متدرّج'),
+  /// Default: reveals words smoothly one by one as settled tokens track through them.
+  revealSettled('كشف كلمة بكلمة'),
 
   /// Keeps the ayah hidden until the take passes (zero spoilers / zero false reveal).
   fullyHidden('مخفي حتى الإتقان'),

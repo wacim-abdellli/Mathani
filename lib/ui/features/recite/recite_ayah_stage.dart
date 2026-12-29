@@ -458,8 +458,18 @@ class ReciteAyahStage extends StatelessWidget {
               ),
             ),
           ],
+          if (ctrl.hasMidAyahResume) ...[
+            const SizedBox(height: 8),
+            Text(
+              'تقدّمك محفوظ — اضغط الميكروفون وأكمل من الكلمة ${formatNum(ctrl.ayahResumeDisplayWord + 1)}',
+              style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: green),
+            ),
+          ],
           const SizedBox(height: 8),
-          Row(
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               TextButton.icon(
                 style: TextButton.styleFrom(
@@ -487,7 +497,15 @@ class ReciteAyahStage extends StatelessWidget {
                     style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
                   ),
                 ),
-              const Spacer(),
+              if (ctrl.hasMidAyahResume)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    foregroundColor: p.textSecondary,
+                  ),
+                  onPressed: () => ctrl.restartAyahFromBeginning(verse.verseNumber),
+                  child: const Text('من أول الآية', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700)),
+                ),
               TextButton(
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,
@@ -557,24 +575,27 @@ class ReciteAyahStage extends StatelessWidget {
     required Color green,
   }) {
     final policy = ctrl.hidePolicy;
-    // In `fullyHidden` mode: NEVER reveal canonical words while reciting!
-    // Only `revealSettled` (explicit opt-in) reveals settled words during listening.
+    final isVerifiedPrefixWord = wIdx < ctrl.passedPrefixDisplayCount;
+    final isResumeStartWord =
+        ctrl.hasMidAyahResume && wIdx == ctrl.ayahResumeDisplayWord && !isPassedAyah;
+    // In `revealSettled` (default): words appear smoothly one by one as settled
+    // matched tokens pass through them; unrecited words stay hidden!
     final isSettledRevealed =
         policy == ReciteHidePolicy.revealSettled &&
             ctrl.isListening &&
             wIdx < ctrl.liveSettledRevealCount;
     final isCursorWord =
-        ctrl.isListening && wIdx == ctrl.liveCursorDisplayIdx;
+        (ctrl.isListening && wIdx == ctrl.liveCursorDisplayIdx) || isResumeStartWord;
 
-    // Flagged words are ALWAYS revealed clearly in red so the learner immediately
-    // sees and understands the mistake (stays red until the new take passes!).
+    // Never reveal unrecited words after a mistake! Show verified prefix (green),
+    // spoken words (word-by-word), tapped peeks, hints, and the red flagged word.
     final isRevealed = policy == ReciteHidePolicy.visible ||
         isPassedAyah ||
+        isVerifiedPrefixWord ||
         isSettledRevealed ||
         isHintRevealed ||
         isPeekedFlag ||
-        isFlaggedWord ||
-        (isNotedAyah && !hasWholeAyahFlag);
+        isFlaggedWord;
 
     final hiddenPending = !isRevealed;
 
@@ -603,12 +624,16 @@ class ReciteAyahStage extends StatelessWidget {
       borderColor = flagColor.withValues(alpha: 0.90);
       borderWidth = 1.7;
       deco = TextDecoration.underline;
-    } else if (isPassedAyah) {
+    } else if (isPassedAyah || isVerifiedPrefixWord) {
       fg = green;
-      bg = Colors.transparent;
+      bg = isVerifiedPrefixWord && !isPassedAyah
+          ? green.withValues(alpha: p.isDark ? 0.12 : 0.06)
+          : Colors.transparent;
     } else if (isSettledRevealed) {
-      fg = p.isDark ? p.brandAccent : const Color(0xFF5D3A07);
-      bg = p.brandAccent.withValues(alpha: p.isDark ? 0.15 : 0.10);
+      fg = p.textPrimary;
+      bg = p.brandAccent.withValues(alpha: p.isDark ? 0.14 : 0.09);
+      borderColor = p.brandAccent.withValues(alpha: 0.28);
+      borderWidth = 0.8;
     } else if (hiddenPending) {
       bg = isCursorWord
           ? p.brandAccent.withValues(alpha: p.isDark ? 0.18 : 0.12)

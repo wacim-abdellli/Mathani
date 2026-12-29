@@ -618,7 +618,9 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
             : _ctrl.isListening
                 ? (_ctrl.calmHintAr ?? 'استمع إليك — اضغط إيقاف متى أردت')
                 : hasNoteOnActive
-                    ? 'راجع الموضع الأحمر ثم اضغط الميكروفون لإعادة الآية'
+                    ? (_ctrl.hasMidAyahResume
+                        ? 'اضغط الميكروفون وأكمل من الكلمة ${formatNum(_ctrl.ayahResumeDisplayWord + 1)}'
+                        : 'راجع الموضع الأحمر ثم اضغط الميكروفون لإعادة الآية')
                     : _ctrl.isPaused
                         ? (_ctrl.calmHintAr ?? 'توقّفت عند الآية ${formatNum(_ctrl.activeIdx + 1)} — اضغط للمتابعة')
                         : (_ctrl.calmHintAr ?? 'اضغط الميكروفون وابدأ التلاوة');
@@ -793,10 +795,10 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                         )
                       : _dockSidePill(
                           icon: isVisible ? Icons.visibility_rounded : Icons.visibility_off_rounded,
-                          label: isVisible ? 'ظاهر' : 'مخفي',
+                          label: isVisible ? 'ظاهر' : 'كلمة بكلمة',
                           active: !isVisible,
                           onTap: () => _ctrl.setHidePolicy(
-                            isVisible ? ReciteHidePolicy.fullyHidden : ReciteHidePolicy.visible,
+                            isVisible ? ReciteHidePolicy.revealSettled : ReciteHidePolicy.visible,
                           ),
                         ),
                 ),

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
@@ -101,11 +102,11 @@ class ReciteController extends ChangeNotifier {
   int _dlTotal = 0;
   bool _switchingSurah = false;
 
-  // Preferences (default: zero false reveal, persistent red notes until fixed!)
+  // Preferences (default: live word-by-word reveal, persistent red notes until fixed!)
   ReciteMode _mode = ReciteMode.memorization;
   ReciteFlow _flow = ReciteFlow.pauseOnNote;
   ReciteRhythm _rhythm = ReciteRhythm.fast;
-  ReciteHidePolicy _hidePolicy = ReciteHidePolicy.fullyHidden;
+  ReciteHidePolicy _hidePolicy = ReciteHidePolicy.revealSettled;
   String _tajweedPreset = 'strict';
   bool _optInQalqalah = false;
   bool _autoRetryOnNote = false;
@@ -150,6 +151,8 @@ class ReciteController extends ChangeNotifier {
   // Live tracking cursors (0-based display word indices)
   int _liveSettledRevealCount = 0;
   int _liveCursorDisplayIdx = 0;
+  int _ayahResumePhoneticWord = 0;
+  int _passedPrefixDisplayCount = 0;
   PlaceTrackResult? _lastPlace;
   List<TajweedToken> _lastTokens = const [];
 
@@ -250,6 +253,29 @@ class ReciteController extends ChangeNotifier {
 
   int get liveSettledRevealCount => _liveSettledRevealCount;
   int get liveCursorDisplayIdx => _liveCursorDisplayIdx;
+  int get ayahResumePhoneticWord => _ayahResumePhoneticWord;
+  int get passedPrefixDisplayCount => _passedPrefixDisplayCount;
+  bool get hasMidAyahResume => _ayahResumePhoneticWord > 0;
+
+  int get ayahResumeDisplayWord {
+    final v = activeVerse;
+    if (v == null || _ayahResumePhoneticWord <= 0) return 0;
+    final dispLen = displayWordsFor(v).length;
+    final phCount = _placeFollower != null && _activeIdx < _placeFollower!.ayahs.length
+        ? _placeFollower!.ayahs[_activeIdx].wordCount
+        : dispLen;
+    return TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
+      _ayahResumePhoneticWord,
+      phCount,
+      dispLen,
+    );
+  }
+
+  void _clearActiveAyahSpanProgress() {
+    _ayahResumePhoneticWord = 0;
+    _passedPrefixDisplayCount = 0;
+  }
+
   int get activeIdx => _activeIdx;
   bool get hasResumeProgress => _activeIdx > 0 || _resultsByVerse.isNotEmpty;
   bool get showResults => _showResults;
@@ -702,6 +728,7 @@ class ReciteController extends ChangeNotifier {
     if (isHoldingActiveAyah && idx > _activeIdx) return;
     cancelAutoRetry();
     _activeIdx = idx.clamp(0, list.length - 1);
+    _clearActiveAyahSpanProgress();
     _pausedOnNote = _resultsByVerse[activeVerse?.verseNumber]?.isActiveNote == true;
     _calmHintAr = null;
     _saveResumePoint();
@@ -731,6 +758,7 @@ class ReciteController extends ChangeNotifier {
     _calmHintAr = null;
     _liveSettledRevealCount = 0;
     _liveCursorDisplayIdx = 0;
+    _clearActiveAyahSpanProgress();
     _lastPlace = null;
     _pausedOnNote = false;
     _isPaused = false;
@@ -916,6 +944,7 @@ class ReciteController extends ChangeNotifier {
       final list = activeVerses;
       if (_activeIdx + 1 < list.length) {
         _activeIdx++;
+        _clearActiveAyahSpanProgress();
         _saveResumePoint();
       }
     }
@@ -951,15 +980,18 @@ class ReciteController extends ChangeNotifier {
     _safeNotify();
   }
 
-  /// Retries one specific ayah while keeping its existing red note visibly
-  /// pinned on screen until the new take actually passes.
+  /// Retries one specific ayah from the saved mid-ayah resume word (or word 0)
+  /// while keeping its existing red note visibly pinned until the new take passes.
   Future<void> retrySingleAyah(int verseNumber) async {
     cancelAutoRetry();
     await stopOwnVoiceReplay();
     final list = activeVerses;
     final idx = list.indexWhere((v) => v.verseNumber == verseNumber);
     if (idx < 0) return;
-    _activeIdx = idx;
+    if (_activeIdx != idx) {
+      _activeIdx = idx;
+      _clearActiveAyahSpanProgress();
+    }
     _peekedFlagWordsByVerse.remove(verseNumber);
     _pausedOnNote = false;
     _showResults = false;
@@ -968,6 +1000,12 @@ class ReciteController extends ChangeNotifier {
     if (!_selfReciteMode) {
       await startListening();
     }
+  }
+
+  /// Restarts the active ayah explicitly from word 1 (clears verified prefix).
+  Future<void> restartAyahFromBeginning(int verseNumber) async {
+    _clearActiveAyahSpanProgress();
+    await retrySingleAyah(verseNumber);
   }
 
   // ---- Self-Recite Rating (Warsh / Qalun zero-download mode) ----
@@ -1054,8 +1092,8 @@ class ReciteController extends ChangeNotifier {
     _settledArabic = '';
     _tailArabic = '';
     _calmHintAr = null;
-    _liveSettledRevealCount = 0;
-    _liveCursorDisplayIdx = 0;
+    _liveSettledRevealCount = _passedPrefixDisplayCount;
+    _liveCursorDisplayIdx = ayahResumeDisplayWord;
     _lastPlace = null;
     _isFirstAyahOfTake = true;
     _resetStuckTimer();
@@ -1238,9 +1276,24 @@ class ReciteController extends ChangeNotifier {
         activeAyahIdx: _activeIdx,
         tokens: decoded.tokens,
         settledCount: decoded.settled,
-        allowTaawudh: _isFirstAyahOfTake,
+        allowTaawudh: _isFirstAyahOfTake && _ayahResumePhoneticWord == 0,
+        startWordIdx: _ayahResumePhoneticWord,
       );
       _lastPlace = place;
+
+      // Sync smoothly if the learner spontaneously restarted from word 0.
+      if (place.effectiveStartWordIdx < _ayahResumePhoneticWord) {
+        _ayahResumePhoneticWord = place.effectiveStartWordIdx;
+        _passedPrefixDisplayCount = place.effectiveStartWordIdx == 0
+            ? 0
+            : TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
+                  place.effectiveStartWordIdx - 1,
+                  phCount,
+                  dispWords.length,
+                ) +
+                1;
+        nextSettledReveal = _passedPrefixDisplayCount;
+      }
 
       if (place.openingEndTokenIdx != null &&
           place.openingEndTokenIdx! < decoded.tokens.length) {
@@ -1255,15 +1308,15 @@ class ReciteController extends ChangeNotifier {
         case PlaceStatus.opening:
           nextOpening = true;
           nextCalmHint = 'استمع إلى الاستعاذة/البسملة — واصل إلى الآية ${formatNum(verse.verseNumber)}';
-          nextSettledReveal = 0;
-          nextCursor = 0;
+          nextSettledReveal = _passedPrefixDisplayCount;
+          nextCursor = ayahResumeDisplayWord;
           break;
         case PlaceStatus.inAyah:
           nextOpening = false;
           nextCalmHint = place.restartTokenIdx != null
               ? 'رصدتُ إعادة نظيفة من بداية الآية — واصل بهدوء.'
               : null;
-          // Use **settled** count only in hidden mode so unstable tail never spoils!
+          // True word-by-word reveal using strictly settled, matched words!
           final mappedSettled = place.settledFollowedWordCount == 0
               ? 0
               : (place.reachedEnd && decoded.settled >= decoded.tokens.length - 1
@@ -1274,8 +1327,9 @@ class ReciteController extends ChangeNotifier {
                         dispWords.length,
                       ) +
                       1);
-          if (mappedSettled > nextSettledReveal) {
-            nextSettledReveal = mappedSettled;
+          final floorReveal = math.max(_passedPrefixDisplayCount, mappedSettled);
+          if (floorReveal > nextSettledReveal) {
+            nextSettledReveal = floorReveal;
           }
           nextCursor = TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
             place.currentWordIdx,
@@ -1348,32 +1402,79 @@ class ReciteController extends ChangeNotifier {
       return;
     }
 
-    // 3. Natural post-ayah pause (respects learner's chosen rhythm!).
-    //    Also commit if the learner recited most of the ayah (>= 70%), any
-    //    short ayah, OR spoke non-matching words (>= 6 tokens with low match)
-    //    and paused cleanly — so a wrong ayah NEVER gets stuck unjudged!
+    // 3. Natural post-ayah pause OR mid-ayah phrase check (never forces a
+    //    learner to finish a long ayah just to discover a mistake!).
     final pauseTarget = _rhythm.postAyahSilenceMs;
     if (pauseTarget != null && _sawSpeechInTake && !chunk.speech) {
       final silenceMs = chunk.endMs - _lastSpeechEndMs;
-      final phCount = _placeFollower != null && _activeIdx < _placeFollower!.ayahs.length
-          ? _placeFollower!.ayahs[_activeIdx].wordCount
-          : 0;
+      final ayahTrack = _placeFollower != null && _activeIdx < _placeFollower!.ayahs.length
+          ? _placeFollower!.ayahs[_activeIdx]
+          : null;
+      final phCount = ayahTrack?.wordCount ?? 0;
+      final startPh = _ayahResumePhoneticWord.clamp(0, math.max(0, phCount - 1)).toInt();
+      final wordsCoveredInTake = place.followedWordCount - startPh;
+      final remainingWords = phCount - startPh;
       final coveredMost = phCount > 0 &&
-          (phCount <= 2
+          (remainingWords <= 2
               ? place.followedWordCount >= phCount
-              : place.followedWordCount >= (phCount * 0.70).ceil());
+              : wordsCoveredInTake >= (remainingWords * 0.70).ceil());
       final spokenNonMatching = decoded.tokens.length >= 6 &&
           (place.followedWordCount == 0 ||
-              (phCount >= 3 && place.followedWordCount < (phCount * 0.35).floor()));
+              (phCount >= 3 && wordsCoveredInTake <= 0));
       final readyByEnd = place.reachedEnd && silenceMs >= pauseTarget;
       final readyByPause = coveredMost && silenceMs >= (pauseTarget < 1100 ? 1100 : pauseTarget);
       final readyByNonMatchingPause = spokenNonMatching && silenceMs >= 1500;
-      if (readyByEnd || readyByPause || readyByNonMatchingPause) {
+
+      // Mid-ayah phrase pause: check cleanly right where the learner paused!
+      bool readyByMidAyahPhrase = false;
+      int? midEndPh;
+      if (!readyByEnd &&
+          !readyByPause &&
+          !readyByNonMatchingPause &&
+          phCount >= 6 &&
+          !place.reachedEnd &&
+          ayahTrack != null &&
+          verse != null) {
+        final lastMatchedPh = (place.followedWordCount - 1).clamp(startPh, phCount - 1).toInt();
+        final stoppable = ayahTrack.words[lastMatchedPh].stoppableAfter;
+        final dispWords = displayWordsFor(verse);
+        final dispIdx = TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
+          lastMatchedPh,
+          phCount,
+          dispWords.length,
+        );
+        final isWaqf =
+            dispIdx < dispWords.length && TajweedPhonemeFormatter.endsWithPauseMark(dispWords[dispIdx]);
+        final phrasePauseMs = isWaqf ? 850 : 1150;
+
+        if (wordsCoveredInTake >= 1 && place.trailingUnmatchedTokens >= 3 && silenceMs >= 1050) {
+          readyByMidAyahPhrase = true;
+          midEndPh = (lastMatchedPh + 1).clamp(startPh, phCount - 1).toInt();
+        } else if (wordsCoveredInTake >= 2 && stoppable && silenceMs >= phrasePauseMs) {
+          readyByMidAyahPhrase = true;
+          midEndPh = lastMatchedPh;
+        }
+      }
+
+      if (readyByMidAyahPhrase && midEndPh != null) {
         unawaited(_commitAyahTake(
           epoch: epoch,
           waslSplitMs: null,
           continueHandsFree: true,
           isManualStop: false,
+          evalStartWordIdx: startPh,
+          evalEndWordIdx: midEndPh,
+          isMidAyahPhrase: midEndPh < phCount - 1,
+        ));
+      } else if (readyByEnd || readyByPause || readyByNonMatchingPause) {
+        unawaited(_commitAyahTake(
+          epoch: epoch,
+          waslSplitMs: null,
+          continueHandsFree: true,
+          isManualStop: false,
+          evalStartWordIdx: _ayahResumePhoneticWord,
+          evalEndWordIdx: null,
+          isMidAyahPhrase: false,
         ));
       }
     }
@@ -1489,10 +1590,15 @@ class ReciteController extends ChangeNotifier {
     required int? waslSplitMs,
     required bool continueHandsFree,
     required bool isManualStop,
+    int? evalStartWordIdx,
+    int? evalEndWordIdx,
+    bool isMidAyahPhrase = false,
   }) async {
     if (_isEvaluating || epoch != _takeEpoch) return;
     final verse = activeVerse;
     if (verse == null) return;
+    final effectiveStartWordIdx = evalStartWordIdx ?? _ayahResumePhoneticWord;
+    final effectiveEndWordIdx = evalEndWordIdx;
 
     _isEvaluating = true;
     _takeEpoch++;
@@ -1675,7 +1781,7 @@ class ReciteController extends ChangeNotifier {
       final list = activeVerses;
       final verseIdx = _activeIdx;
       final hasNextAyah = verseIdx + 1 < list.length;
-      if (keepMicHot && _flow == ReciteFlow.smooth && hasNextAyah && canJudge) {
+      if (keepMicHot && _flow == ReciteFlow.smooth && hasNextAyah && canJudge && !isMidAyahPhrase) {
         final queued = List<Int16List>.from(_handoffQueue);
         _handoffQueue.clear();
         _takeBuf.clear();
@@ -1690,6 +1796,7 @@ class ReciteController extends ChangeNotifier {
         _lastHeardArabic = '';
         _liveSettledRevealCount = 0;
         _liveCursorDisplayIdx = 0;
+        _clearActiveAyahSpanProgress();
         _calmHintAr = null;
         _showMidAyahRescue = false;
         _resultsByVerse[verse.verseNumber] = AyahTakeResult(
@@ -1712,6 +1819,8 @@ class ReciteController extends ChangeNotifier {
           heardArabic: heardArabic,
           waslBoundary: wasWasl,
           reportSession: reportSession,
+          startWordIdx: effectiveStartWordIdx,
+          endWordIdx: effectiveEndWordIdx,
         ));
         return;
       }
@@ -1726,8 +1835,7 @@ class ReciteController extends ChangeNotifier {
       }
       wavSw.stop();
 
-      // ---- DEFAULT FLOW: Pause-on-Note / manual stop / last ayah / free mode ----
-      // Evaluates *before* advancing so errors immediately hold & block the ayah!
+      // ---- DEFAULT FLOW: Pause-on-Note / mid-ayah phrase / manual / last ayah ----
       final evalSw = Stopwatch()..start();
       final takeResult = await _buildCalibratedResult(
         heads: heads,
@@ -1735,18 +1843,21 @@ class ReciteController extends ChangeNotifier {
         heardArabic: heardArabic,
         waslBoundary: wasWasl,
         wavBytes: wavBytes,
+        startWordIdx: effectiveStartWordIdx,
+        endWordIdx: effectiveEndWordIdx,
       );
       evalSw.stop();
       totalSw.stop();
       debugPrint(
         '[TASMEE] v=${_currentSpec.surahNumber}:${verse.verseNumber} '
+        'span=$effectiveStartWordIdx..${effectiveEndWordIdx ?? "end"} mid=$isMidAyahPhrase '
         'ctx=${_tf.activeContext} finish=${finishSw.elapsedMilliseconds}ms '
         'wav=${wavSw.elapsedMilliseconds}ms eval=${evalSw.elapsedMilliseconds}ms '
         'total=${totalSw.elapsedMilliseconds}ms state=${takeResult.state.name} '
         'flags=${takeResult.flags.length}',
       );
 
-      if (reportSession != null) {
+      if (reportSession != null && !isMidAyahPhrase) {
         _tf.reportRecitedDeferred(
           reportSession,
           surah: _currentSpec.surahNumber,
@@ -1757,16 +1868,70 @@ class ReciteController extends ChangeNotifier {
       }
 
       if (_disposed) return;
-      _resultsByVerse[verse.verseNumber] = takeResult;
       _isFirstAyahOfTake = false;
       _settledArabic = '';
       _tailArabic = '';
-      _liveSettledRevealCount = 0;
-      _liveCursorDisplayIdx = 0;
       _calmHintAr = null;
 
+      final dispLen = displayWordsFor(verse).length;
+
+      // Handle clean mid-ayah phrase: lock verified prefix in GREEN and stay on same ayah!
+      if (isMidAyahPhrase && !takeResult.isActiveNote && effectiveEndWordIdx != null) {
+        final nextPh = (effectiveEndWordIdx + 1).clamp(0, math.max(0, phTotal - 1)).toInt();
+        final prefixDisp = TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
+              effectiveEndWordIdx,
+              phTotal,
+              dispLen,
+            ) +
+            1;
+        _ayahResumePhoneticWord = nextPh;
+        _passedPrefixDisplayCount = math.max(_passedPrefixDisplayCount, prefixDisp);
+        _liveSettledRevealCount = _passedPrefixDisplayCount;
+        _liveCursorDisplayIdx = ayahResumeDisplayWord;
+        final existing = _resultsByVerse[verse.verseNumber];
+        if (existing != null &&
+            existing.isActiveNote &&
+            existing.flags.every((f) => f.phoneticWordIndex <= effectiveEndWordIdx)) {
+          _resultsByVerse.remove(verse.verseNumber);
+        }
+        _calmHintAr = 'أحسنت! واصل من الكلمة ${formatNum(ayahResumeDisplayWord + 1)}';
+        HapticFeedback.selectionClick();
+        if (keepMicHot || (_mic.isRunning && !_isUsingSampleClip)) {
+          final queued = List<Int16List>.from(_handoffQueue);
+          _handoffQueue.clear();
+          _takeBuf.clear();
+          _isEvaluating = false;
+          _resetStuckTimer();
+          await _openFreshPushSession(seedSamples: queued);
+          _safeNotify();
+        } else {
+          _finishStopped();
+        }
+        return;
+      }
+
+      // Mistake (mid-ayah OR end-of-ayah): lock clean words BEFORE the first
+      // mistake word in GREEN so learner continues directly from the mistake!
       final shouldPauseHere = _flow == ReciteFlow.pauseOnNote && takeResult.isActiveNote;
       if (shouldPauseHere) {
+        final hasWholeAyah = takeResult.flags.any((f) => f.isWholeAyah);
+        if (!hasWholeAyah && takeResult.flags.isNotEmpty) {
+          final firstFlagPh = takeResult.flags
+              .map((f) => f.phoneticWordIndex)
+              .reduce(math.min);
+          if (firstFlagPh > _ayahResumePhoneticWord) {
+            _ayahResumePhoneticWord = firstFlagPh;
+            _passedPrefixDisplayCount = TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
+                  firstFlagPh - 1,
+                  phTotal,
+                  dispLen,
+                ) +
+                1;
+          }
+        }
+        _resultsByVerse[verse.verseNumber] = takeResult;
+        _liveSettledRevealCount = _passedPrefixDisplayCount;
+        _liveCursorDisplayIdx = ayahResumeDisplayWord;
         _pausedOnNote = true;
         HapticFeedback.heavyImpact();
         await _mic.stop();
@@ -1780,6 +1945,11 @@ class ReciteController extends ChangeNotifier {
         _safeNotify();
         return;
       }
+
+      _resultsByVerse[verse.verseNumber] = takeResult;
+      _liveSettledRevealCount = 0;
+      _liveCursorDisplayIdx = 0;
+      _clearActiveAyahSpanProgress();
 
       HapticFeedback.selectionClick();
       if (hasNextAyah) {
@@ -1831,6 +2001,8 @@ class ReciteController extends ChangeNotifier {
     required String heardArabic,
     required bool waslBoundary,
     required TajweedSession? reportSession,
+    int startWordIdx = 0,
+    int? endWordIdx,
   }) async {
     Uint8List? wavBytes;
     try {
@@ -1846,6 +2018,8 @@ class ReciteController extends ChangeNotifier {
         heardArabic: heardArabic,
         waslBoundary: waslBoundary,
         wavBytes: wavBytes,
+        startWordIdx: startWordIdx,
+        endWordIdx: endWordIdx,
       );
       if (reportSession != null) {
         _tf.reportRecitedDeferred(
@@ -1883,6 +2057,8 @@ class ReciteController extends ChangeNotifier {
     required String heardArabic,
     required bool waslBoundary,
     required Uint8List? wavBytes,
+    int startWordIdx = 0,
+    int? endWordIdx,
   }) async {
     if (!canJudge) {
       return AyahTakeResult(
@@ -1910,6 +2086,8 @@ class ReciteController extends ChangeNotifier {
       computeMadd: !isMemMode,
       computeAttrs: !isMemMode && _optInQalqalah,
       computeWordReadout: true,
+      startWordIdx: startWordIdx,
+      endWordIdx: endWordIdx,
     );
     if (eval == null) {
       return AyahTakeResult(
@@ -2064,8 +2242,8 @@ class ReciteController extends ChangeNotifier {
     _micLevel = 0.0;
     _settledArabic = '';
     _tailArabic = '';
-    _liveSettledRevealCount = 0;
-    _liveCursorDisplayIdx = 0;
+    _liveSettledRevealCount = _passedPrefixDisplayCount;
+    _liveCursorDisplayIdx = ayahResumeDisplayWord;
     _pausedOnNote = _resultsByVerse[activeVerse?.verseNumber]?.isActiveNote == true;
     if (!keepPausedBanner) {
       _isPaused = false;

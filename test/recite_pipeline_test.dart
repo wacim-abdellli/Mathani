@@ -606,13 +606,50 @@ void main() {
         branches: const [],
       );
       final ctrl = ReciteController(vm: vm, specOverride: spec, versesOverride: verses);
-      expect(ctrl.hidePolicy, ReciteHidePolicy.fullyHidden);
+      expect(ctrl.hidePolicy, ReciteHidePolicy.revealSettled);
+      expect(ReciteHidePolicy.revealSettled.labelAr, 'كشف كلمة بكلمة');
       expect(ctrl.autoRetryOnNote, isFalse);
       // Enter self-recite mode to verify exact resume point restores to verse 3 (idx 2).
       ctrl.enterSelfReciteMode();
       expect(ctrl.activeIdx, 2);
       expect(ctrl.activeVerse?.verseNumber, 3);
       ctrl.dispose();
+    });
+
+    test('sub-span evaluation preserves global wordIndex for mid-ayah checks', () {
+      final w2 = [25, 34, 2, 33, 30, 12, 32, 24, 31];
+      final w3Wrong = [29, 33, 2, 25, 32, 26, 36, 26]; // يُؤْمِنُونَ
+      final w3Expected = [29, 36, 22, 32, 26, 36, 26]; // يُوقِنُونَ
+      final units = <int>[...w2, 1, ...w3Expected];
+      final globalWordIds = <int>[
+        for (final _ in w2) 2,
+        2,
+        for (final _ in w3Expected) 3,
+      ];
+      final head = _syntheticCtcHead([...w2, ...w3Wrong]);
+      final eval = TajweedFeedbackEngine.evaluate(
+        input: EngineInput(units: units, words: globalWordIds),
+        heads: {'log_probs': head, 'inter1_log_probs': head},
+        calibrationJson: baseCalJson,
+        context: 'c8_l64',
+        preset: 'strict',
+        computeSites: true,
+        computeMadd: false,
+        computeAttrs: false,
+        computeWordReadout: true,
+      );
+      expect(eval.words.map((w) => w.wordIndex).toList(), [2, 3]);
+      final flags = buildCalibratedAyahFlags(
+        eval: eval,
+        mode: ReciteMode.memorization,
+        preset: 'strict',
+        optInQalqalah: false,
+        waslBoundary: false,
+        phoneticCount: 4,
+        displayWordCount: 4,
+      );
+      expect(flags, isNotEmpty);
+      expect(flags.any((f) => f.phoneticWordIndex == 3), isTrue);
     });
   });
 }
