@@ -62,6 +62,7 @@ class ReciteController extends ChangeNotifier {
   final TajweedFormerService _tf = TajweedFormerService.instance;
   final ContinuousPcmMic _mic = ContinuousPcmMic();
   final PcmTakeBuffer _takeBuf = PcmTakeBuffer(maxSeconds: 120);
+  final PreRollSpeechGate _speechGate = PreRollSpeechGate();
   final AudioPlayer _replayPlayer = AudioPlayer();
   final List<Int16List> _handoffQueue = [];
 
@@ -84,7 +85,6 @@ class ReciteController extends ChangeNotifier {
   Timer? _autoPauseTimer;
   Timer? _autoRetryTimer;
   Timer? _endpointTimer;
-  Timer? _deadSilenceTimer;
 
   // ---- Publicly readable state ----
   SurahTreeSpec _currentSpec;
@@ -114,7 +114,7 @@ class ReciteController extends ChangeNotifier {
   bool _handsFreeOnMistake = true;
   bool _autoRetryOnNote = false;
   bool _autoRetryActive = false;
-  bool _showLiveMirror = true;
+  bool _showLiveMirror = false;
   bool _showTajweedGuide = false;
   bool _showRawPhonetics = false;
   bool _showDiagnostics = false;
@@ -165,6 +165,7 @@ class ReciteController extends ChangeNotifier {
 
   // Progress & results
   int _activeIdx = 0;
+  bool _resumedFromSaved = false;
   bool _showResults = false;
   bool _sessionSaved = false;
   int? _savedNextReviewDays;
@@ -285,6 +286,8 @@ class ReciteController extends ChangeNotifier {
   }
 
   int get activeIdx => _activeIdx;
+  bool get isShowingResumedPrompt =>
+      _resumedFromSaved && _resultsByVerse.isEmpty && _activeIdx > 0;
   bool get hasResumeProgress => _activeIdx > 0 || _resultsByVerse.isNotEmpty;
   bool get showResults => _showResults;
   int? get savedNextReviewDays => _savedNextReviewDays;
@@ -315,6 +318,7 @@ class ReciteController extends ChangeNotifier {
     final idx = list.indexWhere((v) => v.verseNumber == savedVerse);
     if (idx > 0) {
       _activeIdx = idx;
+      _resumedFromSaved = true;
       _isPaused = true;
       _calmHintAr = 'استئناف من الآية ${formatNum(savedVerse)} — اضغط الميكروفون للمتابعة';
     }
@@ -741,12 +745,41 @@ class ReciteController extends ChangeNotifier {
     if (isHoldingActiveAyah && idx > _activeIdx) return;
     cancelAutoRetry();
     _activeIdx = idx.clamp(0, list.length - 1);
+    _resumedFromSaved = false;
     _clearActiveAyahSpanProgress();
     _pausedOnNote = _resultsByVerse[activeVerse?.verseNumber]?.isActiveNote == true;
     _calmHintAr = null;
     _saveResumePoint();
     if (_showTajweedGuide) unawaited(_loadTajweedGuideForActive());
     _safeNotify();
+  }
+
+  Future<void> restartScopeFromBeginning() async {
+    if (_scopeKind != ReciteScopeKind.retryNoted) {
+      vm.clearReciteResumeVerse(_resumeScopeKey);
+    }
+    if (_isListening && !_isUsingSampleClip) {
+      _endpointTimer?.cancel();
+      _endpointTimer = null;
+      final stale = _currentSession;
+      _currentSession = null;
+      _takeEpoch++;
+      await _chunkSub?.cancel();
+      await _eventSub?.cancel();
+      _chunkSub = null;
+      _eventSub = null;
+      await stale?.cancel().catchError((Object _) {});
+      _handoffQueue.clear();
+      _takeBuf.clear();
+      _resetStateFields();
+      _isListening = true;
+      _calmHintAr = 'بدأت معك من الآية الأولى — تفضّل بالتلاوة';
+      _resetStuckTimer();
+      await _openFreshPushSession();
+      _safeNotify();
+      return;
+    }
+    resetSession();
   }
 
   void resetSession() {
@@ -760,6 +793,7 @@ class ReciteController extends ChangeNotifier {
 
   void _resetStateFields() {
     _activeIdx = 0;
+    _resumedFromSaved = false;
     _resultsByVerse.clear();
     _hintWordCountByVerse.clear();
     _hintCueShownByVerse.clear();
@@ -1183,25 +1217,37 @@ class ReciteController extends ChangeNotifier {
   void _onMicSamples(Int16List samples) {
     if (!_isListening || _isUsingSampleClip) return;
     if (_isEvaluating) {
-      _handoffQueue.add(samples);
-      while (_handoffQueue.length > 200) {
-        _handoffQueue.removeAt(0);
+      if (!_speechGate.isMuted) {
+        _handoffQueue.add(samples);
+        while (_handoffQueue.length > 200) {
+          _handoffQueue.removeAt(0);
+        }
       }
       return;
     }
-    _takeBuf.add(samples);
+    final readyChunks = _speechGate.ingest(samples);
+    if (readyChunks.isEmpty) return;
     final s = _currentSession;
-    if (s != null) {
-      unawaited(s.pushInt16(samples).catchError((Object _) {}));
+    for (final chunk in readyChunks) {
+      _takeBuf.add(chunk);
+      if (s != null) {
+        unawaited(s.pushInt16(chunk).catchError((Object _) {}));
+      }
     }
   }
 
-  Future<void> _openFreshPushSession({List<Int16List>? seedSamples}) async {
+  Future<void> _openFreshPushSession({
+    List<Int16List>? seedSamples,
+    Duration? muteFor,
+  }) async {
     final epoch = ++_takeEpoch;
     _endpointTimer?.cancel();
     _endpointTimer = null;
-    _deadSilenceTimer?.cancel();
-    _deadSilenceTimer = null;
+    if (seedSamples != null && seedSamples.isNotEmpty) {
+      _speechGate.openImmediately();
+    } else {
+      _speechGate.reset(muteFor: muteFor);
+    }
     _sawSpeechInTake = false;
     _lastSpeechEndMs = 0;
     _openingEndMs = null;
@@ -1227,51 +1273,12 @@ class ReciteController extends ChangeNotifier {
     _currentSession = session;
     _attachSessionStreams(session, epoch);
 
-    // Silently recycle the push session during prolonged pure silence so the
-    // buffer stays fresh & snappy whenever the learner finally starts reciting.
-    _deadSilenceTimer = Timer.periodic(const Duration(seconds: 12), (_) {
-      unawaited(_recycleDeadSilenceIfIdle(epoch));
-    });
-
     if (seedSamples != null && seedSamples.isNotEmpty) {
       for (final chunk in seedSamples) {
         if (chunk.isEmpty) continue;
         _takeBuf.add(chunk);
         unawaited(session.pushInt16(chunk).catchError((Object _) {}));
       }
-    }
-  }
-
-  Future<void> _recycleDeadSilenceIfIdle(int epoch) async {
-    if (_disposed ||
-        !_isListening ||
-        _isEvaluating ||
-        _isUsingSampleClip ||
-        _sawSpeechInTake ||
-        _lastMeaningfulTokenCount > 0 ||
-        epoch != _takeEpoch ||
-        _takeBuf.totalMs < 11500) {
-      return;
-    }
-    _endpointTimer?.cancel();
-    _endpointTimer = null;
-    _deadSilenceTimer?.cancel();
-    _deadSilenceTimer = null;
-    final stale = _currentSession;
-    _currentSession = null;
-    _takeEpoch++;
-    await _chunkSub?.cancel();
-    await _eventSub?.cancel();
-    _chunkSub = null;
-    _eventSub = null;
-    await stale?.cancel().catchError((Object _) {});
-    if (_disposed || !_isListening || _isEvaluating || _isUsingSampleClip) return;
-    _takeBuf.clear();
-    _handoffQueue.clear();
-    try {
-      await _openFreshPushSession();
-    } catch (_) {
-      _finishStopped(calmHint: 'توقّف الاستماع. اضغط «ابدأ التسميع» للمتابعة.');
     }
   }
 
@@ -1344,7 +1351,7 @@ class ReciteController extends ChangeNotifier {
       _lastTokenProgressAt = DateTime.now();
     }
 
-    final verse = activeVerse;
+    var verse = activeVerse;
     var nextSettledReveal = _liveSettledRevealCount;
     var nextCursor = _liveCursorDisplayIdx;
     var nextCalmHint = _calmHintAr;
@@ -1352,8 +1359,8 @@ class ReciteController extends ChangeNotifier {
     PlaceTrackResult? place;
 
     if (verse != null && _placeFollower != null) {
-      final dispWords = displayWordsFor(verse);
-      final phCount = _placeFollower!
+      var dispWords = displayWordsFor(verse);
+      var phCount = _placeFollower!
           .ayahs[_activeIdx.clamp(0, _placeFollower!.ayahs.length - 1)]
           .wordCount;
 
@@ -1364,6 +1371,32 @@ class ReciteController extends ChangeNotifier {
         allowTaawudh: _isFirstAyahOfTake && _ayahResumePhoneticWord == 0,
         startWordIdx: _ayahResumePhoneticWord,
       );
+
+      // Auto-sync seamlessly if the user opened a resumed Surah (e.g. Ayah 4)
+      // and started reciting from an earlier ayah (e.g. Ayah 1) before completing any ayah.
+      if (place.status == PlaceStatus.earlierAyah &&
+          place.nextAyahIdx != null &&
+          _resultsByVerse.isEmpty) {
+        _activeIdx = place.nextAyahIdx!;
+        _resumedFromSaved = false;
+        _clearActiveAyahSpanProgress();
+        verse = activeVerse!;
+        dispWords = displayWordsFor(verse);
+        phCount = _placeFollower!
+            .ayahs[_activeIdx.clamp(0, _placeFollower!.ayahs.length - 1)]
+            .wordCount;
+        place = _placeFollower!.trackTokens(
+          activeAyahIdx: _activeIdx,
+          tokens: decoded.tokens,
+          settledCount: decoded.settled,
+          allowTaawudh: true,
+          startWordIdx: 0,
+        );
+        nextSettledReveal = 0;
+        nextCursor = 0;
+        nextCalmHint = 'بدأت معك من الآية ${formatNum(verse.verseNumber)} — واصل بهدوء';
+        _saveResumePoint();
+      }
       _lastPlace = place;
 
       // Sync smoothly if the learner spontaneously restarted from word 0.
@@ -1444,7 +1477,11 @@ class ReciteController extends ChangeNotifier {
           nextOpening = false;
           break;
         case PlaceStatus.earlierAyah:
-          nextCalmHint = 'تقرأ آية سابقة (ربط جميل) — أكمل إلى الآية ${formatNum(verse.verseNumber)}';
+          final earlierNum = place.nextAyahIdx != null && place.nextAyahIdx! < activeVerses.length
+              ? activeVerses[place.nextAyahIdx!].verseNumber
+              : verse.verseNumber;
+          nextCalmHint =
+              'تقرأ الآية ${formatNum(earlierNum)} للربط — واصل إلى الآية ${formatNum(verse.verseNumber)}';
           break;
         case PlaceStatus.waiting:
           break;
@@ -1559,20 +1596,27 @@ class ReciteController extends ChangeNotifier {
             : wordsCoveredInTake >= (remainingWords * 0.70).ceil());
 
     final isNoise = place?.status == PlaceStatus.noise;
-    final isUnmatched = place?.isUnmatchedSpeech == true ||
-        (_lastMeaningfulTokenCount >= 6 &&
-            ((place?.followedWordCount ?? 0) == 0 || (phCount >= 3 && wordsCoveredInTake <= 0)));
+    final isEarlierAyah = place?.status == PlaceStatus.earlierAyah;
+    final isUnmatched = !isEarlierAyah &&
+        (place?.isUnmatchedSpeech == true ||
+            (_lastMeaningfulTokenCount >= 6 &&
+                ((place?.followedWordCount ?? 0) == 0 ||
+                    (phCount >= 3 && wordsCoveredInTake <= 0))));
     final isStrayGarbage = _lastMeaningfulTokenCount > 0 &&
         _lastMeaningfulTokenCount < 6 &&
         !(place?.reachedEnd ?? false) &&
         wordsCoveredInTake == 0 &&
-        !isNoise;
+        !isNoise &&
+        !isEarlierAyah;
 
     String? action;
     int targetSilenceMs = pauseTarget;
     int? midEndPh;
 
-    if (place?.reachedEnd == true) {
+    if (isEarlierAyah) {
+      action = 'flush_rabt';
+      targetSilenceMs = 1100;
+    } else if (place?.reachedEnd == true) {
       action = 'full';
       targetSilenceMs = pauseTarget;
     } else if (coveredMost) {
@@ -1657,11 +1701,9 @@ class ReciteController extends ChangeNotifier {
     int phCount,
   ) async {
     if (_disposed || _isEvaluating || !_isListening || epoch != _takeEpoch) return;
-    if (action == 'flush_noise') {
+    if (action == 'flush_noise' || action == 'flush_rabt') {
       _endpointTimer?.cancel();
       _endpointTimer = null;
-      _deadSilenceTimer?.cancel();
-      _deadSilenceTimer = null;
       final stale = _currentSession;
       _currentSession = null;
       _takeEpoch++;
@@ -1677,7 +1719,9 @@ class ReciteController extends ChangeNotifier {
       _tailArabic = '';
       _lastHeardArabic = '';
       final vNum = activeVerse?.verseNumber ?? 1;
-      _calmHintAr = 'في انتظار بداية الآية ${formatNum(vNum)}...';
+      _calmHintAr = action == 'flush_rabt'
+          ? 'قرأت آية سابقة للربط — تفضّل الآن بالآية ${formatNum(vNum)}'
+          : 'في انتظار بداية الآية ${formatNum(vNum)}...';
       _resetStuckTimer();
       try {
         await _openFreshPushSession();
@@ -1763,6 +1807,15 @@ class ReciteController extends ChangeNotifier {
 
     HapticFeedback.heavyImpact();
     final heardSnippet = _lastHeardArabic.trim();
+    String? jumpedUthmaniSnippet;
+    final jumpedMatches = activeVerses.where((v) => v.verseNumber == jumpedVerseNum);
+    if (jumpedMatches.isNotEmpty) {
+      final jWords = displayWordsFor(jumpedMatches.first);
+      if (jWords.isNotEmpty) {
+        final head = jWords.length > 5 ? jWords.sublist(0, 5) : jWords;
+        jumpedUthmaniSnippet = jWords.length > 5 ? '${head.join(' ')}...' : head.join(' ');
+      }
+    }
     _resultsByVerse[verse.verseNumber] = AyahTakeResult(
       state: AyahState.noted,
       heardArabic: heardSnippet,
@@ -1773,6 +1826,7 @@ class ReciteController extends ChangeNotifier {
           siteClass: 'wrong_ayah',
           labelAr:
               'قرأت الآية ${formatNum(jumpedVerseNum)} بدلًا من الآية ${formatNum(verse.verseNumber)}',
+          detailArabic: jumpedUthmaniSnippet,
           heardArabic: heardSnippet.isNotEmpty ? heardSnippet : null,
           isWholeAyah: true,
         ),
@@ -1797,7 +1851,7 @@ class ReciteController extends ChangeNotifier {
           'انتقلت للآية ${formatNum(jumpedVerseNum)} — أعد الآية ${formatNum(verse.verseNumber)} مباشرة';
       _resetStuckTimer();
       try {
-        await _openFreshPushSession();
+        await _openFreshPushSession(muteFor: const Duration(milliseconds: 380));
       } catch (_) {
         _finishStopped(calmHint: 'توقّف الاستماع. اضغط «ابدأ التسميع» للمتابعة.');
         return;
@@ -2194,7 +2248,6 @@ class ReciteController extends ChangeNotifier {
         HapticFeedback.heavyImpact();
         _saveResumePoint();
         if (_handsFreeOnMistake && keepMicHot && _mic.isRunning && !_isUsingSampleClip) {
-          final queued = List<Int16List>.from(_handoffQueue);
           _handoffQueue.clear();
           _takeBuf.clear();
           _isEvaluating = false;
@@ -2203,7 +2256,7 @@ class ReciteController extends ChangeNotifier {
               ? 'راجع الموضع الأحمر وأكمل من الكلمة ${formatNum(ayahResumeDisplayWord + 1)} مباشرة'
               : 'راجع الموضع الأحمر وأعد الآية مباشرة — الميكروفون يستمع';
           _resetStuckTimer();
-          await _openFreshPushSession(seedSamples: queued);
+          await _openFreshPushSession(muteFor: const Duration(milliseconds: 380));
           _safeNotify();
           return;
         }
@@ -2219,6 +2272,7 @@ class ReciteController extends ChangeNotifier {
       }
 
       _resultsByVerse[verse.verseNumber] = takeResult;
+      _resumedFromSaved = false;
       _liveSettledRevealCount = 0;
       _liveCursorDisplayIdx = 0;
       _clearActiveAyahSpanProgress();
@@ -2432,8 +2486,8 @@ class ReciteController extends ChangeNotifier {
   void _resetStuckTimer() {
     _cancelStuckTimer();
     if (!_isListening) return;
-    // Tier 1 (6s silence): glow the Hint button gently.
-    _stuckHintTimer = Timer(const Duration(seconds: 6), () {
+    // Tier 1 (7s silence): glow the Hint button gently.
+    _stuckHintTimer = Timer(const Duration(seconds: 7), () {
       if (_isListening && !_isSpeaking) {
         _suggestHintGlow = true;
         _calmHintAr ??= 'خذ وقتك — يمكنك الضغط على «تلميح» لكشف الكلمة التالية.';
@@ -2448,8 +2502,8 @@ class ReciteController extends ChangeNotifier {
         _safeNotify();
       }
     });
-    // Tier 3 (90s silence): patient auto-pause so waiting calmly before reciting never kills the mic.
-    _autoPauseTimer = Timer(const Duration(seconds: 90), () {
+    // Tier 3 (120s silence): patient auto-pause while PreRollSpeechGate keeps engine idle.
+    _autoPauseTimer = Timer(const Duration(seconds: 120), () {
       if (_isListening && !_isSpeaking && !_isEvaluating) {
         _isPaused = true;
         unawaited(stopAllListening(keepPausedBanner: true));
@@ -2472,8 +2526,6 @@ class ReciteController extends ChangeNotifier {
     _cancelStuckTimer();
     _endpointTimer?.cancel();
     _endpointTimer = null;
-    _deadSilenceTimer?.cancel();
-    _deadSilenceTimer = null;
     _autoRetryTimer?.cancel();
     _autoRetryTimer = null;
     _autoRetryActive = false;

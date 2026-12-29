@@ -1169,9 +1169,9 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('عرض ما يسمعه الميكروفون',
+                    title: const Text('عرض النص الصوتي المسموع (تجريبي)',
                         style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
-                    subtitle: const Text('إظهار النص الصوتي المسموع لحظيًا أثناء التلاوة',
+                    subtitle: const Text('إظهار التفريغ الصوتي الخام أثناء التلاوة',
                         style: TextStyle(fontSize: 11)),
                     value: _ctrl.showLiveMirror,
                     onChanged: _ctrl.setShowLiveMirror,

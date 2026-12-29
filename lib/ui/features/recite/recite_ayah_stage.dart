@@ -76,6 +76,44 @@ class ReciteAyahStage extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (ctrl.isShowingResumedPrompt)
+            Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              decoration: BoxDecoration(
+                color: p.brandAccent.withValues(alpha: p.isDark ? 0.16 : 0.10),
+                borderRadius: AtlasRadii.mdBorder,
+                border: Border.all(color: p.brandAccent.withValues(alpha: 0.45)),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.history_rounded, size: 16, color: p.brandAccent),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      'تستكمل من الآية ${formatNum(activeVerse.verseNumber)}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: p.textPrimary,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      foregroundColor: p.isDark ? p.brandAccent : p.brandPrimary,
+                    ),
+                    onPressed: ctrl.restartScopeFromBeginning,
+                    child: const Text(
+                      'البدء من الآية ١',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           if (prevIdx != null) _contextRow(verses[prevIdx], prevIdx, isPrev: true, green: green, red: red),
           Expanded(
             child: SingleChildScrollView(
@@ -119,6 +157,15 @@ class ReciteAyahStage extends StatelessWidget {
     final isChecking = res?.state == AyahState.checking;
     final blocked = ctrl.isHoldingActiveAyah && !isPrev;
     final canTap = isNoted || (!blocked && !ctrl.isListening && !ctrl.isEvaluating);
+    final showPrevAnchor = isPrev && (isPassed || ctrl.activeIdx > 0);
+    String? prevAnchorText;
+    if (showPrevAnchor) {
+      final prevWords = ctrl.displayWordsFor(v);
+      if (prevWords.isNotEmpty) {
+        final tail = prevWords.length > 6 ? prevWords.sublist(prevWords.length - 6) : prevWords;
+        prevAnchorText = prevWords.length > 6 ? '... ${tail.join(' ')}' : tail.join(' ');
+      }
+    }
 
     return Opacity(
       opacity: canTap ? (isPrev ? 0.90 : 0.62) : 0.35,
@@ -135,50 +182,73 @@ class ReciteAyahStage extends StatelessWidget {
             : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              AyahRosette(
-                label: formatNum(v.verseNumber),
-                strokeColor: isNoted ? red : (isPassed ? green : p.textMuted),
-                fillColor: p.bgSurface,
-                textColor: isNoted ? red : (isPassed ? green : p.textMuted),
-                size: 20,
+              Row(
+                children: [
+                  AyahRosette(
+                    label: formatNum(v.verseNumber),
+                    strokeColor: isNoted ? red : (isPassed ? green : p.textMuted),
+                    fillColor: p.bgSurface,
+                    textColor: isNoted ? red : (isPassed ? green : p.textMuted),
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
+                  if (isChecking)
+                    Text('جارٍ الفحص...', style: TextStyle(fontSize: 11, color: p.brandAccent, fontWeight: FontWeight.w700))
+                  else if (isNoted)
+                    Flexible(
+                      child: Text(
+                        'ملاحظة للمراجعة (${formatNum(res!.flags.length)}) • اضغط للعرض',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: red),
+                      ),
+                    )
+                  else if (isPassed)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.check_circle_rounded, size: 13.5, color: green),
+                        const SizedBox(width: 4),
+                        Text(
+                          res?.dismissed == true ? 'مُعتمدة' : 'متقنة',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: green),
+                        ),
+                      ],
+                    )
+                  else
+                    Text(
+                      isPrev ? 'الآية السابقة' : 'الآية التالية',
+                      style: TextStyle(fontSize: 11, color: p.textMuted, fontWeight: FontWeight.w600),
+                    ),
+                  const Spacer(),
+                  Icon(
+                    isPrev ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
+                    size: 13.5,
+                    color: p.textMuted.withValues(alpha: 0.7),
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
-              if (isChecking)
-                Text('جارٍ الفحص...', style: TextStyle(fontSize: 11, color: p.brandAccent, fontWeight: FontWeight.w700))
-              else if (isNoted)
-                Flexible(
+              if (prevAnchorText != null) ...[
+                const SizedBox(height: 3),
+                Padding(
+                  padding: const EdgeInsets.only(right: 28),
                   child: Text(
-                    'ملاحظة للمراجعة (${formatNum(res!.flags.length)}) • اضغط للعرض',
+                    prevAnchorText,
+                    textDirection: TextDirection.rtl,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: red),
-                  ),
-                )
-              else if (isPassed)
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.check_circle_rounded, size: 13.5, color: green),
-                    const SizedBox(width: 4),
-                    Text(
-                      res?.dismissed == true ? 'مُعتمدة' : 'متقنة',
-                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: green),
+                    style: TextStyle(
+                      fontFamily: ctrl.effectiveRiwaya.fontFamily,
+                      fontSize: 15.5,
+                      height: 1.45,
+                      color: p.textMuted.withValues(alpha: 0.85),
                     ),
-                  ],
-                )
-              else
-                Text(
-                  isPrev ? 'الآية السابقة' : 'الآية التالية',
-                  style: TextStyle(fontSize: 11, color: p.textMuted, fontWeight: FontWeight.w600),
+                  ),
                 ),
-              const Spacer(),
-              Icon(
-                isPrev ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
-                size: 13.5,
-                color: p.textMuted.withValues(alpha: 0.7),
-              ),
+              ],
             ],
           ),
         ),
@@ -441,7 +511,28 @@ class ReciteAyahStage extends StatelessWidget {
               ],
             ),
           ],
-          if (res.heardArabic.isNotEmpty) ...[
+          if (primaryFlag.isWholeAyah && primaryFlag.detailArabic != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: p.bgSurface.withValues(alpha: p.isDark ? 0.50 : 0.85),
+                borderRadius: AtlasRadii.smBorder,
+              ),
+              child: Text(
+                'الآية المسموعة: ${primaryFlag.detailArabic}',
+                textDirection: TextDirection.rtl,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: ctrl.effectiveRiwaya.fontFamily,
+                  fontSize: 17.5,
+                  height: 1.55,
+                  color: p.textPrimary,
+                ),
+              ),
+            ),
+          ] else if ((ctrl.showLiveMirror || ctrl.showRawPhonetics) && res.heardArabic.isNotEmpty) ...[
             const SizedBox(height: 8),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
