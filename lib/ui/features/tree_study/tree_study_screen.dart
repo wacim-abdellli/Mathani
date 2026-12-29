@@ -70,8 +70,8 @@ class _TreeStudyScreenState extends State<TreeStudyScreen> {
       verseNumber: verseNum,
       branchId: branchId,
     );
-    // Clear the subtle highlight ring smoothly after 3 seconds.
-    Future.delayed(const Duration(seconds: 3), () {
+    // Clear the smooth hover highlight after landing + ~1.2s hover dwell.
+    Future.delayed(const Duration(milliseconds: 1850), () {
       if (mounted && _highlightedVerse == verseNum) {
         setState(() => _highlightedVerse = null);
       }

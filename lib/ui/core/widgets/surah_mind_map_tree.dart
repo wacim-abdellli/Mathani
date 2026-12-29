@@ -543,7 +543,7 @@ class _SurahMindMapTreeState extends State<SurahMindMapTree> {
     return top >= vh * 0.22 && bottom <= vh * 0.68;
   }
 
-  void _scrollToVerse(int verseNum, {double alignment = 0.3, bool onlyIfOffscreen = false}) {
+  void _scrollToVerse(int verseNum, {double alignment = 0.40, bool onlyIfOffscreen = false}) {
     if (onlyIfOffscreen && _isVerseComfortablyVisible(verseNum)) return;
     final bId = _verseBranchId[verseNum];
     if (bId != null && _collapsed.remove(bId)) {
@@ -560,7 +560,7 @@ class _SurahMindMapTreeState extends State<SurahMindMapTree> {
         idx,
         exactKey: _verseKeys[verseNum],
         alignment: alignment,
-        smoothAutoFollow: onlyIfOffscreen,
+        smoothAutoFollow: true,
       );
     });
   }
@@ -594,7 +594,7 @@ class _SurahMindMapTreeState extends State<SurahMindMapTree> {
     }
     if (widget.jumpNonce != oldWidget.jumpNonce) {
       if (widget.jumpVerseNumber != null) {
-        _scrollToVerse(widget.jumpVerseNumber!, alignment: 0.25);
+        _scrollToVerse(widget.jumpVerseNumber!, alignment: 0.40);
       } else if (widget.jumpBranchId != null) {
         _scrollToBranch(widget.jumpBranchId!);
       }
@@ -688,8 +688,19 @@ class _SurahMindMapTreeState extends State<SurahMindMapTree> {
     final vNum = rawVerse.verseNumber;
     final full = rawVerse.textUthmani;
     final isPlaying = widget.playingVerse == vNum;
+    final isHighlighted = widget.highlightedVerse == vNum;
     final isHidden = widget.hideMode != TreeHideMode.full && !widget.revealedVerses.contains(vNum);
-    final activeBorder = isPlaying ? p.playingGlow : swatch.stroke;
+    final activeBorder = isPlaying
+        ? p.playingGlow
+        : (isHighlighted ? p.brandAccent : swatch.stroke);
+    final activeFill = isPlaying
+        ? p.swatch(ThematicColorKey.slateTeal).fill
+        : (isHighlighted
+            ? Color.alphaBlend(
+                p.brandAccent.withValues(alpha: p.isDark ? 0.24 : 0.16),
+                swatch.fill,
+              )
+            : swatch.fill);
 
     final activeClauses = slot.clausesFor(widget.isWarsh);
 
@@ -708,17 +719,27 @@ class _SurahMindMapTreeState extends State<SurahMindMapTree> {
               borderRadius: BorderRadius.circular(16),
               onTap: () => isHidden ? widget.onPeekVerse(vNum) : widget.onPlayVerse(vNum),
               onLongPress: () => widget.onInspectVerse?.call(rawVerse, swatch),
-              child: Container(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 380),
+                curve: Curves.easeOutCubic,
                 width: double.infinity,
                 padding: EdgeInsets.fromLTRB(isCompact ? 7 : 12, ci == 0 ? 15 : 10, isCompact ? 7 : 12, 9),
                 decoration: BoxDecoration(
-                  color: isPlaying ? p.swatch(ThematicColorKey.slateTeal).fill : swatch.fill,
+                  color: activeFill,
                   borderRadius: BorderRadius.circular(16),
                   border: Border.all(
                     color: activeBorder,
-                    width: isPlaying ? 2.0 : 1.25,
+                    width: isPlaying ? 2.2 : (isHighlighted ? 2.4 : 1.25),
                   ),
-                  boxShadow: AtlasShadows.soft(p.isDark, tint: swatch.stroke),
+                  boxShadow: isHighlighted
+                      ? [
+                          BoxShadow(
+                            color: p.brandAccent.withValues(alpha: p.isDark ? 0.50 : 0.40),
+                            blurRadius: 18,
+                            spreadRadius: 2.0,
+                          ),
+                        ]
+                      : AtlasShadows.soft(p.isDark, tint: swatch.stroke),
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -1124,7 +1145,14 @@ class _SurahMindMapTreeState extends State<SurahMindMapTree> {
     final isHidden = widget.hideMode != TreeHideMode.full && !widget.revealedVerses.contains(vNum);
     final filter = widget.activeCategoryFilter;
     final dimmed = filter != null && slot.category != filter;
-    final activeFill = isPlaying ? p.swatch(ThematicColorKey.slateTeal).fill : effectiveSwatch.fill;
+    final activeFill = isPlaying
+        ? p.swatch(ThematicColorKey.slateTeal).fill
+        : (isHighlighted
+            ? Color.alphaBlend(
+                p.brandAccent.withValues(alpha: p.isDark ? 0.24 : 0.16),
+                effectiveSwatch.fill,
+              )
+            : effectiveSwatch.fill);
     final activeBorder = isPlaying
         ? p.playingGlow
         : (isHighlighted ? p.brandAccent : effectiveSwatch.stroke);
@@ -1199,8 +1227,8 @@ class _SurahMindMapTreeState extends State<SurahMindMapTree> {
                         }
                       },
                       child: AnimatedContainer(
-                        duration: AtlasMotion.normal,
-                        curve: AtlasMotion.easeOut,
+                        duration: const Duration(milliseconds: 380),
+                        curve: Curves.easeOutCubic,
                         width: compact ? double.infinity : null,
                         constraints: compact
                             ? null
@@ -1224,7 +1252,10 @@ class _SurahMindMapTreeState extends State<SurahMindMapTree> {
                             ],
                           ),
                           borderRadius: BorderRadius.circular(compact ? 18 : 22),
-                          border: Border.all(color: activeBorder, width: isPlaying ? 2.4 : 1.35),
+                          border: Border.all(
+                            color: activeBorder,
+                            width: isPlaying ? 2.4 : (isHighlighted ? 2.6 : 1.35),
+                          ),
                           boxShadow: isPlaying
                               ? [
                                   BoxShadow(
@@ -1233,7 +1264,15 @@ class _SurahMindMapTreeState extends State<SurahMindMapTree> {
                                     spreadRadius: 1.5,
                                   ),
                                 ]
-                              : AtlasShadows.soft(p.isDark, tint: effectiveSwatch.stroke),
+                              : isHighlighted
+                                  ? [
+                                      BoxShadow(
+                                        color: p.brandAccent.withValues(alpha: p.isDark ? 0.52 : 0.42),
+                                        blurRadius: 20,
+                                        spreadRadius: 2.5,
+                                      ),
+                                    ]
+                                  : AtlasShadows.soft(p.isDark, tint: effectiveSwatch.stroke),
                         ),
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
