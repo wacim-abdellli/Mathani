@@ -630,23 +630,44 @@ class HomeScreen extends StatelessWidget {
     }
 
     // Gentle fallback if user hasn't opened multiple Surahs yet.
+    // Uses surahCatalog (all 114 Surahs) + static safe labels so the shelf is NEVER blank
+    // even on a brand-new install before lazy tree packs load.
     if (items.length < 4) {
-      for (final sNum in const [1, 112, 113, 114, 67, 18, 36]) {
+      final catByNum = <int, SurahCatalogEntry>{
+        for (final c in vm.surahCatalog) c.surahNumber: c,
+      };
+      const fallbackSpecs = <(int, String, int, int)>[
+        (1, 'سورة الفاتحة', 7, 7),
+        (112, 'سورة الإخلاص', 4, 4),
+        (113, 'سورة الفلق', 5, 5),
+        (114, 'سورة الناس', 6, 6),
+        (67, 'سورة الملك', 30, 30),
+        (18, 'سورة الكهف', 110, 105),
+        (36, 'سورة يس', 83, 83),
+      ];
+      for (final fb in fallbackSpecs) {
+        final sNum = fb.$1;
         if (items.length >= 6 || !seen.add(sNum)) continue;
         final spec = byNum[sNum];
-        if (spec == null) continue;
+        final cat = catByNum[sNum];
+        final nameAr = spec?.nameAr ?? cat?.nameAr ?? fb.$2;
+        final verseCount = spec != null
+            ? (vm.isWarsh ? spec.warshCount : spec.hafsCount)
+            : (cat != null ? (vm.isWarsh ? cat.warshCount : cat.hafsCount) : (vm.isWarsh ? fb.$4 : fb.$3));
         items.add((
           surahNumber: sNum,
-          nameAr: spec.nameAr,
+          nameAr: nameAr,
           badge: 'بداية ميسّرة',
-          meta: '${formatNum(vm.isWarsh ? spec.warshCount : spec.hafsCount)} آية',
-          frac: vm.surahProgressFraction(spec),
+          meta: '${formatNum(verseCount)} آية',
+          frac: spec != null ? vm.surahProgressFraction(spec) : 0.0,
           focusVerse: null,
           colorKey: ThematicColorKey.slateTeal,
-          cue: spec.branches.first.headerCue,
+          cue: spec?.branches.first.headerCue ?? AyahCueKind.emphasisCheck,
         ));
       }
     }
+
+    if (items.isEmpty) return const SizedBox.shrink();
 
     return SizedBox(
       height: 118,
