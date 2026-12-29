@@ -5,6 +5,7 @@ import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../../domain/models/quran_models.dart';
+import '../../domain/use_cases/daily_plan_engine.dart';
 import '../../domain/use_cases/fsrs_and_recall.dart';
 
 /// Offline-first OS-level scheduled notification service for Quran revision (`المراجعة`)
@@ -48,6 +49,10 @@ class ReviewNotificationService {
   /// directly on the OS Control Center, Lock Screen, Notification Shade, or headset.
   void Function(String actionId)? onMediaAction;
 
+  /// Callback invoked when the user taps a scheduled reminder notification.
+  /// Payload formats: `review:<surahNumber>`, `daily:old_hifz`, `daily:resume`.
+  void Function(String payload)? onNotificationTap;
+
   void _bindMediaChannelIfNeeded() {
     if (_mediaChannelBound || !_isSupportedPlatform) return;
     _mediaChannelBound = true;
@@ -65,7 +70,6 @@ class ReviewNotificationService {
   static const String _channelName = 'تذكيرات المراجعة والعلم اليومي';
   static const String _channelDesc = 'تنبيهات تلقائية في أفضل الأوقات لمراجعة السور والتحفيز على طلب العلم';
   static const int _ilmMorningBaseId = 1100;
-  static const int _eveningStartNudgeId = 1200;
   static const int _dueDateBaseId = 2000;
   static const int _maxScheduledNotifications = 14;
   static const int _ilmForecastDays = 7;
@@ -130,6 +134,11 @@ class ReviewNotificationService {
           final actionId = resp.actionId;
           if (actionId != null && actionId.startsWith('media_')) {
             onMediaAction?.call(actionId);
+            return;
+          }
+          final payload = resp.payload;
+          if (payload != null && payload.isNotEmpty) {
+            onNotificationTap?.call(payload);
           }
         },
       );
@@ -208,16 +217,19 @@ class ReviewNotificationService {
     );
   }
 
-  /// Syncs OS-level alarms automatically using Mathani's optimal quiet schedule:
-  /// 1. Morning sacred-knowledge & start motivation (`07:15`) for the next 7 days —
-  ///    even if the learner hasn't started memorizing yet!
-  /// 2. Per-Surah due review reminders (`19:30`, staggered `15 min`) carrying the
-  ///    Surah name + a real canonical short verse loaded via [shortAyahLookup].
-  /// 3. Gentle evening start nudge (`20:30`) when there are no review cards scheduled yet.
+  /// Syncs OS-level alarms using the user's [DailyPlanConfig] intensity preset
+  /// (`calm` 2×/day, `balanced` 3×/day, `intensive` 4×/day) and editable times:
+  /// 1. Daily reading & sacred-knowledge reminders (`morning`, optional `midday`,
+  ///    `afternoon` old Hifz nudge, and `evening` check-in skipped today when
+  ///    [goalDoneToday] is already true!).
+  /// 2. Per-Surah due review reminders prioritizing **overdue Old Hifz first**,
+  ///    carrying the Surah name + days since last review + real canonical verse.
   Future<void> syncSchedules({
     required List<FsrsCardState> allCards,
     required bool enabled,
     required DateTime now,
+    DailyPlanConfig config = const DailyPlanConfig(),
+    bool goalDoneToday = false,
     String Function(int surahNumber)? surahNameLookup,
     Future<String?> Function(int surahNumber)? shortAyahLookup,
   }) async {
@@ -230,31 +242,79 @@ class ReviewNotificationService {
       final local = tz.local;
       final nowTz = tz.TZDateTime.now(local);
       final todayStart = DateTime(now.year, now.month, now.day);
+      final queues = HifzReviewQueues.partition(allCards, now);
+      final oldOverdue = queues.oldHifz
+          .where((c) => !c.dueAt.isAfter(now))
+          .toList();
 
-      // 1. Morning Ilm (sacred knowledge) & start motivation for the next 7 days.
+      // 1. Schedule active daily plan slots (7 days ahead) with deep-link payloads.
+      final slots = config.activeSlots;
       for (var d = 0; d < _ilmForecastDays; d++) {
         final day = todayStart.add(Duration(days: d));
-        final fireAt = tz.TZDateTime(
-          local,
-          day.year,
-          day.month,
-          day.day,
-          optimalMorningIlmHour,
-          optimalMorningIlmMinute,
-        );
-        if (!fireAt.isAfter(nowTz)) continue;
-        final msg = _ilmMotivations[(day.day + d) % _ilmMotivations.length];
-        await _plugin.zonedSchedule(
-          id: _ilmMorningBaseId + d,
-          title: msg.$1,
-          body: msg.$2,
-          scheduledDate: fireAt,
-          notificationDetails: _details(),
-          androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-        );
+        final isToday = d == 0;
+        for (var sIdx = 0; sIdx < slots.length; sIdx++) {
+          final slotInfo = slots[sIdx];
+          if (isToday && goalDoneToday && slotInfo.id == 'evening') {
+            continue;
+          }
+          final fireAt = tz.TZDateTime(
+            local,
+            day.year,
+            day.month,
+            day.day,
+            slotInfo.time.hour,
+            slotInfo.time.minute,
+          );
+          if (!fireAt.isAfter(nowTz)) continue;
+
+          String title;
+          String body;
+          String payload = 'daily:resume';
+
+          if (slotInfo.id == 'afternoon' && oldOverdue.isNotEmpty) {
+            final topOld = oldOverdue.first;
+            final sName = surahNameLookup?.call(topOld.surahNumber) ??
+                'سورة ${formatNum(topOld.surahNumber)}';
+            final sinceDays = HifzReviewQueues.daysSinceLastReview(topOld, now);
+            final ayahSnippet =
+                shortAyahLookup != null ? await shortAyahLookup(topOld.surahNumber) : null;
+            title = 'تثبيت الحفظ القديم: $sName • مَثاني';
+            body = (ayahSnippet != null && ayahSnippet.trim().isNotEmpty)
+                ? '«${ayahSnippet.trim()}»\n'
+                    '${sinceDays >= 2 ? 'مرّ ${formatNum(sinceDays)} يومًا — ' : ''}'
+                    'دقائق قليلة تُحيي حفظك القديم بإذن الله.'
+                : 'لديك ${formatNum(oldOverdue.length)} من الحفظ القديم ينتظر تثبيتك اليوم.';
+            payload = 'review:${topOld.surahNumber}';
+          } else if (slotInfo.id == 'midday') {
+            title = 'استراحة مع كتاب الله • مَثاني';
+            body = 'هدفك اليوم ${formatNum(config.dailyAyahGoal)} آية — دقائق في الظهيرة تُقرّبك من إتمام وردك.';
+          } else if (slotInfo.id == 'evening') {
+            title = oldOverdue.isNotEmpty
+                ? 'مساءٌ مع مراجعة الحفظ • مَثاني'
+                : 'لا تفوّت وردك اليوم • مَثاني';
+            body = oldOverdue.isNotEmpty
+                ? 'تبقّى لك ${formatNum(oldOverdue.length)} من الحفظ القديم — راجع ولو مقطعًا واحدًا قبل النوم.'
+                : 'اقرأ ولو ${formatNum(config.dailyAyahGoal)} آيات هادئة قبل نهاية يومك لتحافظ على استمراريتك.';
+            payload = oldOverdue.isNotEmpty ? 'daily:old_hifz' : 'daily:resume';
+          } else {
+            final msg = _ilmMotivations[(day.day + d + sIdx) % _ilmMotivations.length];
+            title = msg.$1;
+            body = msg.$2;
+          }
+
+          await _plugin.zonedSchedule(
+            id: _ilmMorningBaseId + (d * 10) + sIdx,
+            title: title,
+            body: body,
+            scheduledDate: fireAt,
+            notificationDetails: _details(),
+            androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+            payload: payload,
+          );
+        }
       }
 
-      // 2. Group due cards by (calendarDate, surahNumber) for evening review window.
+      // 2. Group due cards by (calendarDate, surahNumber), prioritizing Old Hifz first.
       final byDaySurah = <(DateTime, int), List<FsrsCardState>>{};
       for (final card in allCards) {
         final rawDue = DateTime(card.dueAt.year, card.dueAt.month, card.dueAt.day);
@@ -265,16 +325,20 @@ class ReviewNotificationService {
       final sortedKeys = byDaySurah.keys.toList()
         ..sort((a, b) {
           final dc = a.$1.compareTo(b.$1);
-          return dc != 0 ? dc : a.$2.compareTo(b.$2);
+          if (dc != 0) return dc;
+          final aOld = byDaySurah[a]!.any((c) => HifzReviewQueues.isOldHifz(c, now)) ? 0 : 1;
+          final bOld = byDaySurah[b]!.any((c) => HifzReviewQueues.isOldHifz(c, now)) ? 0 : 1;
+          if (aOld != bOld) return aOld.compareTo(bOld);
+          return a.$2.compareTo(b.$2);
         });
 
       final perDayOffset = <DateTime, int>{};
-      var scheduledAnyReview = false;
       var slot = 0;
 
       for (final (day, surahNum) in sortedKeys) {
         if (slot >= _maxScheduledNotifications) break;
         final cards = byDaySurah[(day, surahNum)]!;
+        final hasOld = cards.any((c) => HifzReviewQueues.isOldHifz(c, now));
         final staggerMinutes = (perDayOffset[day] ?? 0) * 15;
         perDayOffset[day] = (perDayOffset[day] ?? 0) + 1;
 
@@ -283,8 +347,8 @@ class ReviewNotificationService {
           day.year,
           day.month,
           day.day,
-          optimalReviewHour,
-          optimalReviewMinute,
+          config.eveningTime.hour,
+          config.eveningTime.minute,
         ).add(Duration(minutes: staggerMinutes));
 
         if (!fireAt.isAfter(nowTz)) {
@@ -295,8 +359,8 @@ class ReviewNotificationService {
               tomorrow.year,
               tomorrow.month,
               tomorrow.day,
-              optimalReviewHour,
-              optimalReviewMinute,
+              config.eveningTime.hour,
+              config.eveningTime.minute,
             ).add(Duration(minutes: staggerMinutes));
           } else {
             continue;
@@ -305,48 +369,25 @@ class ReviewNotificationService {
 
         final surahName = surahNameLookup?.call(surahNum) ?? 'سورة ${formatNum(surahNum)}';
         final ayahSnippet = shortAyahLookup != null ? await shortAyahLookup(surahNum) : null;
-        final countLabel = cards.length == 1
-            ? 'فرع واحد مستحق اليوم (${cards.first.titleAr})'
-            : '${formatNum(cards.length)} فروع مستحقة للمراجعة اليوم';
+        final countLabel = hasOld
+            ? 'حفظ قديم يحتاج تثبيتًا (${formatNum(cards.length)} ${cards.length == 1 ? 'مقطع' : 'مقاطع'})'
+            : (cards.length == 1
+                ? 'مقطع مستحق اليوم (${cards.first.titleAr})'
+                : '${formatNum(cards.length)} مقاطع مستحقة للمراجعة اليوم');
         final body = (ayahSnippet != null && ayahSnippet.trim().isNotEmpty)
             ? '«${ayahSnippet.trim()}»\n$countLabel'
             : '$countLabel — دقائق هادئة لتثبيتها في قلبك.';
 
         await _plugin.zonedSchedule(
           id: _dueDateBaseId + slot,
-          title: 'موعد مراجعة $surahName • مَثاني',
+          title: hasOld ? 'مراجعة حفظ قديم: $surahName • مَثاني' : 'موعد مراجعة $surahName • مَثاني',
           body: body,
           scheduledDate: fireAt,
           notificationDetails: _details(),
           androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+          payload: 'review:$surahNum',
         );
-        scheduledAnyReview = true;
         slot++;
-      }
-
-      // 3. Gentle daily evening nudge when learner hasn't started memorizing yet
-      // or has no due review alarms scheduled.
-      if (!scheduledAnyReview) {
-        var nextEvening = tz.TZDateTime(
-          local,
-          now.year,
-          now.month,
-          now.day,
-          optimalStartNudgeHour,
-          optimalStartNudgeMinute,
-        );
-        if (!nextEvening.isAfter(nowTz)) {
-          nextEvening = nextEvening.add(const Duration(days: 1));
-        }
-        await _plugin.zonedSchedule(
-          id: _eveningStartNudgeId,
-          title: 'لحظة هدوء مع كتاب الله • مَثاني',
-          body: 'لم تبدأ وردك بعد؟ اختر سورة قصيرة اليوم؛ فخطوة صغيرة في طلب العلم الشرعي تفتح لك بركة كبيرة.',
-          scheduledDate: nextEvening,
-          notificationDetails: _details(),
-          androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-          matchDateTimeComponents: DateTimeComponents.time,
-        );
       }
     } catch (_) {
       // Never crash app startup or rating flow if OS alarm service denies scheduling.

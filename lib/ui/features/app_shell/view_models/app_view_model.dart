@@ -14,6 +14,7 @@ import '../../../../data/services/tree_pack_service.dart';
 import '../../../../data/services/word_timing_service.dart';
 import '../../../../data/surah_trees.dart';
 import '../../../../domain/models/quran_models.dart';
+import '../../../../domain/use_cases/daily_plan_engine.dart';
 import '../../../../domain/use_cases/fsrs_and_recall.dart';
 import '../../../../domain/use_cases/quiz_academy_engine.dart';
 import '../../../core/widgets/quran_motif_icon.dart' show AtlasIconStyle;
@@ -131,6 +132,8 @@ class AppViewModel extends ChangeNotifier {
   final List<QuizResult> quizResults = [];
   final Set<int> favoriteReciters = {};
   final Map<String, int> reciteResumeVerses = {};
+  DailyPlanConfig dailyPlanConfig = const DailyPlanConfig();
+  DailyActivityLog dailyActivityLog = const DailyActivityLog();
   bool reviewRemindersEnabled = false;
   bool _welcomeNotifShown = false;
   Timer? _positionSaveDebounce;
@@ -349,6 +352,8 @@ class AppViewModel extends ChangeNotifier {
       if (savedSettings.containsKey('reviewRemindersEnabled')) {
         reviewRemindersEnabled = savedSettings['reviewRemindersEnabled'] == 'true';
       }
+      dailyPlanConfig = DailyPlanConfig.fromJson(savedSettings['daily_plan_config']);
+      dailyActivityLog = DailyActivityLog.fromJson(savedSettings['daily_activity_log']);
       _welcomeNotifShown = savedSettings['welcomeNotificationShown'] == 'true';
       reciteResumeVerses.clear();
       for (final entry in savedSettings.entries) {
@@ -412,6 +417,7 @@ class AppViewModel extends ChangeNotifier {
     unawaited(_refreshSearchIndex());
     unawaited(refreshAudioPackStatuses());
     ReviewNotificationService.instance.onMediaAction = _handleMediaNotificationAction;
+    ReviewNotificationService.instance.onNotificationTap = handleNotificationPayload;
     if (!_welcomeNotifShown) {
       _welcomeNotifShown = true;
       _persistSetting('welcomeNotificationShown', 'true');
@@ -457,26 +463,90 @@ class AppViewModel extends ChangeNotifier {
           .firstOrNull ??
       'سورة ${formatNum(surahNumber, style: numeralStyle)}';
 
+  int get todayAyahsRead => dailyActivityLog.effectiveTodayAyahs(_clock());
+
+  double get dailyGoalProgress =>
+      (todayAyahsRead / (dailyPlanConfig.dailyAyahGoal > 0 ? dailyPlanConfig.dailyAyahGoal : 1))
+          .clamp(0.0, 1.0);
+
+  bool get isDailyGoalDone => todayAyahsRead >= dailyPlanConfig.dailyAyahGoal;
+
+  int get readingStreak => dailyActivityLog.effectiveStreak(_clock());
+
+  HifzReviewQueues get hifzQueues => HifzReviewQueues.partition(dueBranches, _clock());
+
+  int get oldHifzDueCount => hifzQueues.oldHifz.length;
+
+  void recordDailyAyahActivity({required int ayahs, int sessions = 1}) {
+    if (ayahs <= 0) return;
+    dailyActivityLog = dailyActivityLog.record(now: _clock(), ayahs: ayahs, sessions: sessions);
+    _persistSetting('daily_activity_log', dailyActivityLog.toJson());
+    notifyListeners();
+    if (reviewRemindersEnabled) {
+      unawaited(syncReviewNotifications());
+    }
+  }
+
+  Future<void> updateDailyPlanConfig(DailyPlanConfig next) async {
+    dailyPlanConfig = next;
+    _persistSetting('daily_plan_config', next.toJson());
+    notifyListeners();
+    if (reviewRemindersEnabled) {
+      await syncReviewNotifications();
+    }
+  }
+
+  void handleNotificationPayload(String? payload) {
+    if (payload == null || payload.isEmpty) return;
+    if (payload.startsWith('review:')) {
+      final surahNum = int.tryParse(payload.substring('review:'.length));
+      if (surahNum != null && surahNum >= 1 && surahNum <= 114) {
+        unawaited(openSurahByNumber(surahNum));
+      }
+      return;
+    }
+    if (payload == 'daily:old_hifz') {
+      final q = hifzQueues.oldHifz;
+      if (q.isNotEmpty) {
+        startDueBranchReview(q.first);
+      } else {
+        setTab(3);
+      }
+      return;
+    }
+    if (payload == 'daily:resume') {
+      continueLastBranch();
+    }
+  }
+
   Future<void> syncReviewNotifications() async {
     await ReviewNotificationService.instance.syncSchedules(
       allCards: schedules.values.toList(),
       enabled: reviewRemindersEnabled,
       now: _clock(),
+      config: dailyPlanConfig,
+      goalDoneToday: isDailyGoalDone,
       surahNameLookup: _surahNameForNotif,
       shortAyahLookup: _shortCanonicalAyahForSurah,
     );
   }
 
   Future<bool> setReviewRemindersEnabled(bool enabled) async {
-    var allowed = true;
     if (enabled) {
-      allowed = await ReviewNotificationService.instance.requestPermission();
+      final allowed = await ReviewNotificationService.instance.requestPermission();
+      // Never persist "enabled" if the OS denied notification permission!
+      if (!allowed) {
+        reviewRemindersEnabled = false;
+        _persistSetting('reviewRemindersEnabled', 'false');
+        notifyListeners();
+        return false;
+      }
     }
     reviewRemindersEnabled = enabled;
     _persistSetting('reviewRemindersEnabled', enabled.toString());
     notifyListeners();
     await syncReviewNotifications();
-    return allowed;
+    return true;
   }
 
   Future<void> sendTestReviewNotification() async {
@@ -1464,6 +1534,8 @@ class AppViewModel extends ChangeNotifier {
       // Keep UI responsive even if storage write hits a transient I/O issue.
     }
 
+    final branchRange = isWarsh ? branch.warshRange : branch.hafsRange;
+    recordDailyAyahActivity(ayahs: (branchRange.$2 - branchRange.$1 + 1).clamp(1, 50));
     snackMessage = 'تم حفظ فرع «${branch.titleAr}» • المراجعة القادمة بعد ${formatNum(intervalDays, style: numeralStyle)} يوم';
     unawaited(syncReviewNotifications());
     notifyListeners();
@@ -1555,6 +1627,7 @@ class AppViewModel extends ChangeNotifier {
     if (spec.branches.isNotEmpty) {
       _recordLastPosition(surahNum, spec.branches.last.branchId);
     }
+    recordDailyAyahActivity(ayahs: totalQuestions.clamp(1, 100));
     final pct = totalQuestions > 0 ? ((totalCorrect / totalQuestions) * 100).round() : 100;
     snackMessage = 'تم اعتماد اختبار ${spec.nameAr} (${formatNum(pct, style: numeralStyle)}%) • '
         'أُضيفت جميع المقاطع (${formatNum(spec.branches.length, style: numeralStyle)}) إلى المراجعة';
@@ -1662,6 +1735,7 @@ class AppViewModel extends ChangeNotifier {
 
     if (updatedAny) {
       _recordLastPosition(surahNum, targetBranches.last.branchId);
+      recordDailyAyahActivity(ayahs: verseScores.length.clamp(1, 100));
       unawaited(syncReviewNotifications());
       notifyListeners();
     }
@@ -1853,6 +1927,7 @@ class AppViewModel extends ChangeNotifier {
 
   Future<void> recordQuizResult(QuizResult result) async {
     quizResults.insert(0, result);
+    recordDailyAyahActivity(ayahs: result.totalQuestions.clamp(1, 30));
     await _storageService.saveQuizResult(result).catchError((_) {});
     notifyListeners();
   }
@@ -1887,6 +1962,8 @@ class AppViewModel extends ChangeNotifier {
     bookmarks.clear();
     quizResults.clear();
     reciteResumeVerses.clear();
+    dailyActivityLog = const DailyActivityLog();
+    _persistSetting('daily_activity_log', dailyActivityLog.toJson());
     peekCount = 0;
     final starter = _starterCard(_clock());
     schedules[starter.targetId] = starter;
