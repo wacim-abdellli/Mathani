@@ -84,11 +84,13 @@ class AtlasGeometricHeaderBg extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return CustomPaint(
-      painter: _ArabesqueArchPainter(
-        color: palette.brandAccent.withValues(alpha: opacity ?? (palette.isDark ? 0.14 : 0.12)),
+    return RepaintBoundary(
+      child: CustomPaint(
+        painter: _ArabesqueArchPainter(
+          color: palette.brandAccent.withValues(alpha: opacity ?? (palette.isDark ? 0.14 : 0.12)),
+        ),
+        child: child,
       ),
-      child: child,
     );
   }
 }

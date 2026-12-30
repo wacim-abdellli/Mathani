@@ -84,23 +84,26 @@ class _AyahAtlasAppState extends State<AyahAtlasApp> {
             GlobalWidgetsLocalizations.delegate,
             GlobalCupertinoLocalizations.delegate,
           ],
-          theme: palette.toThemeData(),
+          theme: palette.isDark ? AtlasPalette.darkTheme : AtlasPalette.lightTheme,
           home: Directionality(
             textDirection: TextDirection.rtl,
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 420),
-              switchInCurve: Curves.easeOutCubic,
-              switchOutCurve: Curves.easeInCubic,
-              child: !_splashDone
-                  ? AnimatedSplashScreen(
-                      key: const ValueKey('splash'),
-                      palette: palette,
-                      ready: vm.initialized,
-                      onFinished: () {
-                        if (mounted) setState(() => _splashDone = true);
-                      },
-                    )
-                  : _RootShell(key: const ValueKey('shell'), vm: vm, palette: palette),
+            child: ColoredBox(
+              color: palette.bgCanvas,
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 360),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                child: !_splashDone
+                    ? AnimatedSplashScreen(
+                        key: const ValueKey('splash'),
+                        palette: palette,
+                        ready: vm.initialized,
+                        onFinished: () {
+                          if (mounted) setState(() => _splashDone = true);
+                        },
+                      )
+                    : _RootShell(key: const ValueKey('shell'), vm: vm, palette: palette),
+              ),
             ),
           ),
         );
@@ -165,24 +168,7 @@ class _RootShell extends StatelessWidget {
         child: Column(
           children: [
             Expanded(
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 260),
-                switchInCurve: Curves.easeOutCubic,
-                switchOutCurve: Curves.easeInCubic,
-                transitionBuilder: (child, anim) {
-                  final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-                  if (reduce) return child;
-                  return FadeTransition(
-                    opacity: anim,
-                    child: SlideTransition(
-                      position: Tween<Offset>(
-                        begin: const Offset(0, 0.022),
-                        end: Offset.zero,
-                      ).animate(anim),
-                      child: child,
-                    ),
-                  );
-                },
+              child: RepaintBoundary(
                 child: vm.inMap
                     ? KeyedSubtree(
                         key: ValueKey('surah-${vm.activeSurah.surahNumber}'),

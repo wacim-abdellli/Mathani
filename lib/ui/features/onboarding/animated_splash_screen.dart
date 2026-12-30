@@ -33,6 +33,18 @@ class _AnimatedSplashScreenState extends State<AnimatedSplashScreen>
     vsync: this,
     duration: const Duration(milliseconds: 1350),
   );
+  late final CurvedAnimation _emblemCurve = CurvedAnimation(
+    parent: _ctrl,
+    curve: const Interval(0.0, 0.80, curve: Curves.easeOutCubic),
+  );
+  late final CurvedAnimation _textCurve = CurvedAnimation(
+    parent: _ctrl,
+    curve: const Interval(0.36, 0.88, curve: AtlasMotion.easeOut),
+  );
+  late final CurvedAnimation _dividerCurve = CurvedAnimation(
+    parent: _ctrl,
+    curve: const Interval(0.50, 0.96, curve: Curves.easeOutCubic),
+  );
 
   bool _minDone = false;
   bool _exited = false;
@@ -64,6 +76,9 @@ class _AnimatedSplashScreenState extends State<AnimatedSplashScreen>
 
   @override
   void dispose() {
+    _emblemCurve.dispose();
+    _textCurve.dispose();
+    _dividerCurve.dispose();
     _ctrl.dispose();
     super.dispose();
   }
@@ -80,19 +95,6 @@ class _AnimatedSplashScreenState extends State<AnimatedSplashScreen>
         }
       });
     }
-
-    final emblemCurve = CurvedAnimation(
-      parent: _ctrl,
-      curve: const Interval(0.0, 0.80, curve: Curves.easeOutCubic),
-    );
-    final textCurve = CurvedAnimation(
-      parent: _ctrl,
-      curve: const Interval(0.36, 0.88, curve: AtlasMotion.easeOut),
-    );
-    final dividerCurve = CurvedAnimation(
-      parent: _ctrl,
-      curve: const Interval(0.50, 0.96, curve: Curves.easeOutCubic),
-    );
 
     return Scaffold(
       backgroundColor: p.bgCanvas,
@@ -134,12 +136,13 @@ class _AnimatedSplashScreenState extends State<AnimatedSplashScreen>
             ),
           ),
           Center(
-            child: AnimatedBuilder(
-              animation: _ctrl,
-              builder: (_, _) {
-                final t = reduceMotion ? 1.0 : emblemCurve.value;
-                final textT = reduceMotion ? 1.0 : textCurve.value;
-                final divT = reduceMotion ? 1.0 : dividerCurve.value;
+            child: RepaintBoundary(
+              child: AnimatedBuilder(
+                animation: _ctrl,
+                builder: (_, _) {
+                  final t = reduceMotion ? 1.0 : _emblemCurve.value;
+                  final textT = reduceMotion ? 1.0 : _textCurve.value;
+                  final divT = reduceMotion ? 1.0 : _dividerCurve.value;
                 return Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -290,6 +293,7 @@ class _AnimatedSplashScreenState extends State<AnimatedSplashScreen>
                   ],
                 );
               },
+              ),
             ),
           ),
           Positioned(

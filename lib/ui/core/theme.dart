@@ -209,6 +209,9 @@ class AtlasPalette {
     },
   );
 
+  static final ThemeData lightTheme = light.toThemeData();
+  static final ThemeData darkTheme = dark.toThemeData();
+
   ThemeData toThemeData() => ThemeData(
         useMaterial3: true,
         fontFamily: 'IBMPlexSansArabic',
