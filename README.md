@@ -13,7 +13,7 @@
 ![Surahs](https://img.shields.io/badge/Surahs-114%20Complete-6B3E26)
 ![Riwayat](https://img.shields.io/badge/Riwayat-Hafs%20%E2%80%A2%20Warsh%20%E2%80%A2%20Qalun-B58430)
 ![Reciters](https://img.shields.io/badge/Timed%20Reciters-73%20Verified-4A6B53)
-![Tests](https://img.shields.io/badge/Tests-63%20Passing-2E7D32)
+![Tests](https://img.shields.io/badge/Tests-104%20Passing-2E7D32)
 
 </div>
 
@@ -49,10 +49,12 @@ Built around a calm **Kairouan Manuscript** light theme and a **Royal Obsidian G
 Powered by Quran Lab's **`quranlab_tajweedformer` (`^4.2.2`)** SDK running on-device with no cloud audio inference:
 - **Continuous hands-free capture:** raw 16 kHz mono PCM16 (`autoGain`, `echoCancel`, `noiseSuppress` disabled) with automatic `wasl` and pause slicing so you can recite ayah after ayah without tapping Stop after every verse.
 - **Zero-shift word-by-word live tracking:** canonical KFGQPC word chips reserve exact final width at all times (`0.0 px` layout shift). Words highlight neutrally in warm antique gold while reciting — **never** marking right or wrong mid-take.
-- **Focused active-ayah stage:** pins the active ayah cleanly in view with a compact summary bar for the previous and next ayahs (never scrolling past the ayah being recited).
-- **Calibrated post-take engine (`ref/engine.md`):** after a take ends, runs `TajweedFeedbackEngine` on a background `Isolate` using the loaded `model.calibration` (`strict` preset, `validated` checks only) with exact `O(frames × window)` CTC prefix-suffix evaluation — verified against all **29/29** official v4.0 engine vectors.
+- **Focused active-ayah stage:** pins the active ayah cleanly in view with a muted previous-ayah Uthmani anchor, compact next-ayah preview, auto-sync on Ayah 1 start, Rabt protection mid-session, and a smooth deterministic analyzing progress bar inside the ayah card.
+- **Calibrated post-take engine (`ref/engine.md`):** after a take ends, runs `TajweedFeedbackEngine` on a background `Isolate` using the loaded `model.calibration` (`strict` preset, `validated` checks only) with exact `O(frames × window)` CTC prefix-suffix evaluation — verified against all **29/29** official v4.0 engine vectors — plus empirically measured multi-head checks (`TajweedMultiHeadAudit` for `wrong_ayah`, `word_sub`, `word_del` on `c8_l64`/`c16_l64`; `id_log_probs` collected measure-only).
+- **Exact Uthmani ↔ phonetic alignment:** `QuranWordAligner` maps reference phonetic spans directly to Uthmani words with a legal Hafs variant pass (`waqf`/`wasl`/`ibtida`/`rawm`/`ishmam`/`wajh`) and canonical shadda ordering.
+- **Hands-free audio gating & auto-endpointing:** 400 ms `PreRollSpeechGate` with haptic mute cooldown eliminates vibration phantoms, paired with wall-clock auto-endpointing and dead-silence recycling so the microphone stays live cleanly after mistakes.
 - **Strict red ayah-lock & retry from closest word:** flagged words stay locked in red (hidden behind red pills in `مخفي` mode so nothing is spoiled until you tap `تلميح`). Learners can restart from the closest word/phrase before the mistake (`detectRetrySpanStart`) instead of repeating the whole ayah.
-- **Pure RTL Arabic live listening panel:** converts TajweedFormer's 38-token phoneme stream into Arabic script with harakat and bar-free DP word spacing — zero Latin vowel leakage and zero BiDi scrambling.
+- **Optional RTL Arabic live listening panel:** converts TajweedFormer's 38-token phoneme stream into Arabic script with harakat and CTC timing-gap spacing (320 ms intra-word threshold), hidden by default so the interface stays uncluttered.
 - **Partial-stop & wrong-ayah guards:** stopping mid-ayah never triggers a wall of deletion errors; jumping to a later ayah locks cleanly with a clear skip notice; flags are deduplicated to 1 pill per word.
 - **Hafs-only judgement:** Warsh and Qalun show heard Arabic phonetics only with a clear notice — zero silent Hafs fallback.
 
@@ -70,8 +72,8 @@ Powered by Quran Lab's **`quranlab_tajweedformer` (`^4.2.2`)** SDK running on-de
 - Automatic boundary alignment across **59 divergent Surahs** between Hafs (Kufi) and Warsh/Qalun (Madani II) via `assets/trees/riwaya_alignment.json`.
 - **Hafs-only Mutashabihat lookup** (Qari Idrees Al Asim, `CC0 1.0`) — intentionally omitted on Warsh/Qalun to prevent shifted ayah numbers.
 
-### 6. Calm Spaced Revision & Smart Notifications
-- Local adaptive spaced-repetition scheduling with exact calendar due dates, 7-day forecast ribbon, and honest self-rating inside the Guided Hifz flow.
+### 6. Daily Plan, 3-Tier Hifz Queues & Smart Notifications
+- **Daily reading goal & streak tracker** (`daily_plan_engine.dart`) paired with **3-tier Hifz revision queues**, exact calendar due dates, 7-day forecast ribbon, and honest self-rating inside the Guided Hifz flow.
 - **Opt-in OS-level reminders** (`reviewRemindersEnabled = false` by default — never forces a permission dialog on launch) powered by `flutter_local_notifications`, `timezone`, and an Android `BOOT_COMPLETED` receiver.
 - **Automatic optimal quiet windows** (no manual time picker required):
   - **07:15** — Daily sacred-knowledge (`العلم الشرعي`) and gentle start motivation.
@@ -80,7 +82,8 @@ Powered by Quran Lab's **`quranlab_tajweedformer` (`^4.2.2`)** SDK running on-de
 - Quiet, low-priority welcome notification shown once on first app entry.
 
 ### 7. Home Dashboard, Quiz Academy & Transparency
-- **Focused Home Dashboard:** Hero resume folio, recent Surahs shelf, Quiz Academy showcase (6 modes × 3 difficulties + missed-verse bank), live **ملخّص رحلتك** snapshot (memorized branches, due today, offline Surahs), and actionable **سور تستحق اهتمامك** shelf.
+- **Focused Home Dashboard:** Hero resume folio, daily plan strip, **Recent Surahs** shelf positioned above, Quiz Academy showcase (6 modes × 3 difficulties + missed-verse bank), and the **مواضيع السور والنداءات** entry at the bottom.
+- **Thematic Atlas (`مواضيع السور والنداءات`):** all **21 audited Nida'at** and **6 thematic sections** across Hafs, Warsh, and Qalun (handling Yeh Barree `ے`, RLM marks, and glued vocatives without altering the read-only DB), complete with a search bar and tap-to-open Tafsir.
 - **Dedicated Verifiable Sources & Licenses Sheet** in Settings with one-tap URL copying.
 - **Illuminated Az-Zumar `39:23` Naming Plaque** at the bottom of Settings in canonical `KFGQPCHafs` script.
 - **Heirloom Kairouan Mihrab & Calligraphic Tree Emblem** rendered identically across the Flutter animated splash/masthead and all **44** Android, iOS, and Web icon assets.
@@ -159,6 +162,14 @@ flutter build apk --release --target-platform android-arm64 --dart-define-from-f
 
 > **Google Play Publishing Note:** Before uploading to Google Play Console, replace the `debug` signing config in `android/app/build.gradle.kts` with your private upload keystore (`.jks` + `key.properties`, strictly gitignored), register your release signing SHA-256 digest in the Quran Lab portal, and build a signed bundle with `flutter build appbundle --release --dart-define-from-file=quranlab.json`.
 
+### iOS Support & GitHub Actions CI/CD
+- **iOS requirements:** targets **iOS 15.0+**, excludes `x86_64` on Simulator (`EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64`), enables **App Attest** (`ios/Runner/Runner.entitlements`), background audio playback (`UIBackgroundModes: [audio]`), and foreground notification delegation in `AppDelegate.swift`.
+- **CI (`.github/workflows/ci.yml`):** runs on **Flutter `3.50.4`** with `flutter analyze` and all 14 asset-independent test files (including all **29/29** v4.0 engine vectors).
+- **iOS IPA Release (`.github/workflows/ios-ipa.yml`):** manual (`workflow_dispatch`) or `v*` tag workflow on `macos-latest` that builds a **signed IPA** (with Apple Developer secrets) or an **unsigned IPA** (for AltStore / Sideloadly / Feather) and attaches it to a GitHub Release.
+  - Required secrets: `QURANLAB_KEY`, `MATHANI_ASSETS_URL` (private `.tar.gz` URL for gitignored `assets/data/quran_canonical_v3.db` + `assets/fonts/*.ttf`; optional `MATHANI_ASSETS_AUTH_HEADER`).
+  - Optional signing secrets: `IOS_CERT_P12_BASE64`, `IOS_CERT_PASSWORD`, `IOS_PROVISION_PROFILE_BASE64`, `IOS_EXPORT_OPTIONS_PLIST_BASE64`.
+  - Confirm iOS bundle ID `app.ayahatlas.ayahAtlas` is registered in the Quran Lab portal alongside Android's `app.ayahatlas.ayah_atlas`.
+
 ---
 
 ## Repository Structure
@@ -187,7 +198,11 @@ Mathani/
 │   │   ├── models/quran_models.dart               # Immutable Quran, riwaya, Tafsir & connector models
 │   │   └── use_cases/
 │   │       ├── tajweed_feedback_engine.dart       # Documented calibrated TajweedFormer V4 engine
+│   │       ├── tajweed_multihead_audit.dart       # Measured multi-head CTC wrong-ayah/swap/skip audit
+│   │       ├── quran_word_aligner.dart            # Exact Uthmani ↔ phonetic DP word aligner
 │   │       ├── tajweed_phoneme_formatter.dart     # RTL Arabic phoneme formatter & DP place follower
+│   │       ├── daily_plan_engine.dart             # Daily reading goal, streak & 3-tier Hifz queues
+│   │       ├── thematic_atlas_catalog.dart        # Audited 21 Nida'at & 6 themes across 3 riwayat
 │   │       ├── fsrs_and_recall.dart               # Spaced repetition, 73 reciters, recall helpers
 │   │       ├── branch_quiz_engine.dart            # Branch exams & Rabt distractors
 │   │       └── quiz_academy_engine.dart           # 6 quiz modes, XP, levels & missed bank
@@ -212,6 +227,8 @@ Mathani/
 │   ├── tajweed_feedback_engine_test.dart          # 29/29 engine vector verification tests
 │   ├── tajweed_phoneme_formatter_test.dart        # Arabic formatter, DP word breaks & retry span tests
 │   └── ...                                        # Canonical SHA-256, tree, quiz, audio & widget tests
+├── integration_test/                              # On-device TajweedFormer live checks & benchmarks
+├── .github/workflows/                             # ci.yml (Flutter 3.50.4) & ios-ipa.yml (macOS IPA)
 ├── tool/                                          # Asset sync, tree pipeline, validator & icon generator
 ├── docs/                                          # Architecture, governance, specs & QA documentation
 └── android/  ios/  web/                           # Native Flutter platform projects & 44 brand icons
