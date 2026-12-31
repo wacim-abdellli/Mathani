@@ -139,6 +139,9 @@ class AppViewModel extends ChangeNotifier {
   final List<QuizResult> quizResults = [];
   final Set<int> favoriteReciters = {};
   final Map<String, int> reciteResumeVerses = {};
+  String reciteCanvasStyleName = 'mushafFlow';
+  double reciteFontScale = 1.0;
+  bool reciteLongAyahCheckpoints = true;
   DailyPlanConfig dailyPlanConfig = const DailyPlanConfig();
   DailyActivityLog dailyActivityLog = const DailyActivityLog();
   bool reviewRemindersEnabled = false;
@@ -377,6 +380,16 @@ class AppViewModel extends ChangeNotifier {
       }
       dailyPlanConfig = DailyPlanConfig.fromJson(savedSettings['daily_plan_config']);
       dailyActivityLog = DailyActivityLog.fromJson(savedSettings['daily_activity_log']);
+      if (savedSettings.containsKey('recite_canvas_style')) {
+        reciteCanvasStyleName = savedSettings['recite_canvas_style']!;
+      }
+      final savedFontScale = double.tryParse(savedSettings['recite_font_scale'] ?? '');
+      if (savedFontScale != null) {
+        reciteFontScale = savedFontScale.clamp(0.85, 1.35);
+      }
+      if (savedSettings.containsKey('recite_long_ayah_checkpoints')) {
+        reciteLongAyahCheckpoints = savedSettings['recite_long_ayah_checkpoints'] == 'true';
+      }
       _welcomeNotifShown = savedSettings['welcomeNotificationShown'] == 'true';
       reciteResumeVerses.clear();
       for (final entry in savedSettings.entries) {
@@ -1979,6 +1992,25 @@ class AppViewModel extends ChangeNotifier {
     final had = reciteResumeVerses.remove(scopeKey) != null;
     if (had) {
       _persistSetting('recite_resume_$scopeKey', '');
+    }
+  }
+
+  void saveRecitePreferences({
+    String? canvasStyleName,
+    double? fontScale,
+    bool? longAyahCheckpoints,
+  }) {
+    if (canvasStyleName != null) {
+      reciteCanvasStyleName = canvasStyleName;
+      _persistSetting('recite_canvas_style', canvasStyleName);
+    }
+    if (fontScale != null) {
+      reciteFontScale = fontScale.clamp(0.85, 1.35);
+      _persistSetting('recite_font_scale', reciteFontScale.toStringAsFixed(2));
+    }
+    if (longAyahCheckpoints != null) {
+      reciteLongAyahCheckpoints = longAyahCheckpoints;
+      _persistSetting('recite_long_ayah_checkpoints', longAyahCheckpoints.toString());
     }
   }
 

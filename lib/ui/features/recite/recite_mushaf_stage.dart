@@ -1,0 +1,517 @@
+import 'package:flutter/material.dart';
+
+import '../../../domain/models/quran_models.dart';
+import '../../../domain/use_cases/fsrs_and_recall.dart';
+import '../../core/design_system/atlas_tokens.dart';
+import '../../core/theme.dart';
+import '../../core/widgets/ayah_rosette.dart';
+import 'recite_ayah_stage.dart' show TajweedColors;
+import 'recite_controller.dart';
+import 'recite_models.dart';
+
+/// Tarteel-inspired continuous flowing Mushaf page (`مصحف متصل`) rendered in
+/// Mathani's warm Kairouan Parchment (Light) / Royal Obsidian Gold (Dark) aesthetic:
+/// - Classical Surah header banner + Basmalah (when ayah 1 is in scope).
+/// - **Full previous ayahs** naturally visible right above (never truncated!).
+/// - **Active ayah** seamlessly embedded with zero-shift inline word unveiling,
+///   emerald verified prefix clauses, warm antique-gold cursor bar, Rubric Red
+///   underlines on mistakes, subtle breath-checkpoint dots on long ayahs, and
+///   **Hold-to-Peek** temporary 4-word gold preview.
+/// - **Upcoming ayahs** flowing naturally below (zero spoilers in hidden mode).
+/// - Smooth auto-scroll keeping the active ayah anchored comfortably in view.
+class ReciteMushafStage extends StatefulWidget {
+  const ReciteMushafStage({
+    super.key,
+    required this.ctrl,
+    required this.palette,
+    required this.scrollController,
+    required this.onInspectFlag,
+    required this.onInspectAyah,
+    this.pastMistakeVerses = const {},
+  });
+
+  final ReciteController ctrl;
+  final AtlasPalette palette;
+  final ScrollController scrollController;
+  final void Function(CanonicalVerse verse, AyahFlagInfo flag) onInspectFlag;
+  final void Function(CanonicalVerse verse) onInspectAyah;
+  final Set<int> pastMistakeVerses;
+
+  @override
+  State<ReciteMushafStage> createState() => _ReciteMushafStageState();
+}
+
+class _ReciteMushafStageState extends State<ReciteMushafStage> {
+  final Map<int, GlobalKey> _ayahKeys = {};
+  int _lastScrolledVerse = -1;
+  int _lastScrolledCursor = -1;
+
+  AtlasPalette get p => widget.palette;
+  ReciteController get ctrl => widget.ctrl;
+
+  GlobalKey _keyFor(int verseNumber) =>
+      _ayahKeys.putIfAbsent(verseNumber, () => GlobalKey(debugLabel: 'mushaf-v$verseNumber'));
+
+  @override
+  void initState() {
+    super.initState();
+    ctrl.addListener(_maybeAutoScroll);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToActive(animate: false));
+  }
+
+  @override
+  void didUpdateWidget(covariant ReciteMushafStage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.ctrl != widget.ctrl) {
+      oldWidget.ctrl.removeListener(_maybeAutoScroll);
+      widget.ctrl.addListener(_maybeAutoScroll);
+    }
+  }
+
+  @override
+  void dispose() {
+    ctrl.removeListener(_maybeAutoScroll);
+    super.dispose();
+  }
+
+  void _maybeAutoScroll() {
+    final active = ctrl.activeVerse;
+    if (active == null) return;
+    final cursor = ctrl.liveCursorDisplayIdx;
+    final ayahChanged = active.verseNumber != _lastScrolledVerse;
+    final cursorJumped = cursor != _lastScrolledCursor && (cursor - _lastScrolledCursor).abs() >= 6;
+    if (!ayahChanged && !cursorJumped) return;
+    _lastScrolledVerse = active.verseNumber;
+    _lastScrolledCursor = cursor;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToActive(animate: true));
+  }
+
+  void _scrollToActive({required bool animate}) {
+    if (!mounted) return;
+    final active = ctrl.activeVerse;
+    if (active == null) return;
+    final ctx = _ayahKeys[active.verseNumber]?.currentContext;
+    if (ctx == null) return;
+    Scrollable.ensureVisible(
+      ctx,
+      alignment: 0.34,
+      duration: animate ? const Duration(milliseconds: 340) : Duration.zero,
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final verses = ctrl.activeVerses;
+    if (verses.isEmpty) return const SizedBox.shrink();
+
+    final safeIdx = ctrl.activeIdx.clamp(0, verses.length - 1);
+    final green = TajweedColors.verifiedGreen(p);
+    final red = TajweedColors.mistakeRed(p);
+    final showSurahHeader = verses.first.verseNumber == 1;
+    final showBasmalah = showSurahHeader &&
+        ctrl.currentSpec.surahNumber != 1 &&
+        ctrl.currentSpec.surahNumber != 9;
+    final mistakeSet = widget.pastMistakeVerses;
+    final pageBg = p.isDark ? const Color(0xFF100F13) : const Color(0xFFFFFCF5);
+    final pageBorder = p.brandAccent.withValues(alpha: p.isDark ? 0.24 : 0.30);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (ctrl.isShowingResumedPrompt)
+          Container(
+            margin: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            decoration: BoxDecoration(
+              color: p.brandAccent.withValues(alpha: p.isDark ? 0.16 : 0.10),
+              borderRadius: AtlasRadii.mdBorder,
+              border: Border.all(color: p.brandAccent.withValues(alpha: 0.45)),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.history_rounded, size: 16, color: p.brandAccent),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    'تستكمل من الآية ${formatNum(verses[safeIdx].verseNumber)}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: p.textPrimary,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    foregroundColor: p.isDark ? p.brandAccent : p.brandPrimary,
+                  ),
+                  onPressed: ctrl.restartScopeFromBeginning,
+                  child: const Text(
+                    'البدء من الآية ١',
+                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        Expanded(
+          child: SingleChildScrollView(
+            controller: widget.scrollController,
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(14, 16, 14, 24),
+              decoration: BoxDecoration(
+                color: pageBg,
+                borderRadius: BorderRadius.circular(AtlasRadii.lg),
+                border: Border.all(color: pageBorder, width: 1.15),
+                boxShadow: p.isDark
+                    ? null
+                    : [
+                        BoxShadow(
+                          color: const Color(0xFF4A311E).withValues(alpha: 0.05),
+                          blurRadius: 12,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (showSurahHeader) _buildSurahBanner(showBasmalah: showBasmalah),
+                  // Flowing Mushaf verses — each ayah flows inline-wrapped with full
+                  // KFGQPC ligature fidelity and pixel-exact tap/hold targets.
+                  for (var i = 0; i < verses.length; i++)
+                    _buildAyahBand(
+                      verse: verses[i],
+                      index: i,
+                      activeIdx: safeIdx,
+                      green: green,
+                      red: red,
+                      hasPastMistake: mistakeSet.contains(verses[i].verseNumber),
+                    ),
+                  // Bottom breathing cushion so the last ayah can scroll to center.
+                  const SizedBox(height: 110),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSurahBanner({required bool showBasmalah}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Column(
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 14),
+            decoration: BoxDecoration(
+              color: p.brandAccent.withValues(alpha: p.isDark ? 0.14 : 0.10),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: p.brandAccent.withValues(alpha: 0.50), width: 1.2),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.auto_awesome_rounded, size: 14, color: p.brandAccent),
+                const SizedBox(width: 8),
+                Text(
+                  ctrl.currentSpec.nameAr,
+                  style: TextStyle(
+                    fontFamily: ctrl.effectiveRiwaya.fontFamily,
+                    fontSize: 22 * ctrl.mushafFontScale,
+                    height: 1.2,
+                    color: p.textPrimary,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Icon(Icons.auto_awesome_rounded, size: 14, color: p.brandAccent),
+              ],
+            ),
+          ),
+          if (showBasmalah) ...[
+            const SizedBox(height: 10),
+            Text(
+              'بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ',
+              textDirection: TextDirection.rtl,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontFamily: ctrl.effectiveRiwaya.fontFamily,
+                fontSize: 21 * ctrl.mushafFontScale,
+                height: 1.7,
+                color: p.textPrimary.withValues(alpha: 0.90),
+              ),
+            ),
+          ],
+          const SizedBox(height: 6),
+          Divider(color: p.brandAccent.withValues(alpha: 0.28), height: 1),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAyahBand({
+    required CanonicalVerse verse,
+    required int index,
+    required int activeIdx,
+    required Color green,
+    required Color red,
+    required bool hasPastMistake,
+  }) {
+    final isActive = index == activeIdx;
+    final isPrevious = index < activeIdx;
+    final isUpcoming = index > activeIdx;
+    final res = ctrl.resultFor(verse.verseNumber);
+    final isNoted = res?.isActiveNote == true;
+    final isPassed =
+        res?.state == AyahState.passed || res?.state == AyahState.selfChecked || res?.dismissed == true;
+    final words = ctrl.displayWordsFor(verse);
+    final checkpointWords = ctrl.longAyahCheckpoints
+        ? ctrl.clauseCheckpointDisplayWordsFor(verse)
+        : const <int>{};
+    final flaggedIndices = res?.flaggedDisplayWordIndices ?? const <int>{};
+    final hasWholeAyahFlag = isNoted && res!.flags.any((f) => f.isWholeAyah);
+    final peekedFlags = ctrl.peekedFlagWordsFor(verse.verseNumber);
+    final hintWords = ctrl.hintWordCountFor(verse.verseNumber);
+    final fontSize = 23.5 * ctrl.mushafFontScale;
+    final canTapAyah = isNoted || (!ctrl.isListening && !ctrl.isEvaluating && !isActive);
+
+    final amber = TajweedColors.experimentalAmber(p);
+    final indigo = TajweedColors.maddIndigo(p);
+    final hasNonMaddError = isNoted && res!.flags.any((f) => !f.isMadd && !f.isExperimental);
+    final hasMaddOnly = isNoted && !hasNonMaddError && res!.flags.any((f) => f.isMadd);
+    final accent = isNoted
+        ? (hasNonMaddError ? red : (hasMaddOnly ? indigo : amber))
+        : (isPassed ? green : p.brandAccent);
+
+    final bandBg = isActive
+        ? (isNoted
+            ? accent.withValues(alpha: p.isDark ? 0.11 : 0.06)
+            : p.brandAccent.withValues(alpha: p.isDark ? 0.075 : 0.055))
+        : (isNoted ? accent.withValues(alpha: p.isDark ? 0.08 : 0.04) : Colors.transparent);
+
+    final content = AnimatedContainer(
+      key: _keyFor(verse.verseNumber),
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      margin: const EdgeInsets.symmetric(vertical: 2),
+      padding: EdgeInsets.symmetric(horizontal: isActive ? 8 : 4, vertical: isActive ? 8 : 4),
+      decoration: BoxDecoration(
+        color: bandBg,
+        borderRadius: BorderRadius.circular(12),
+        border: isActive
+            ? Border(
+                right: BorderSide(color: accent.withValues(alpha: isNoted ? 0.90 : 0.65), width: 3.0),
+              )
+            : (hasPastMistake && !isPassed && !isNoted
+                ? Border(
+                    right: BorderSide(color: amber.withValues(alpha: 0.45), width: 2.0),
+                  )
+                : null),
+      ),
+      child: Wrap(
+        textDirection: TextDirection.rtl,
+        alignment: WrapAlignment.start,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 4,
+        runSpacing: 6,
+        children: [
+          for (var wIdx = 0; wIdx < words.length; wIdx++) ...[
+            _buildInlineWord(
+              verse: verse,
+              word: words[wIdx],
+              wIdx: wIdx,
+              fontSize: fontSize,
+              isActiveAyah: isActive,
+              isPreviousAyah: isPrevious,
+              isUpcomingAyah: isUpcoming,
+              result: res,
+              isPassedAyah: isPassed,
+              isNotedAyah: isNoted,
+              isFlaggedWord: !hasWholeAyahFlag && flaggedIndices.contains(wIdx),
+              isHintRevealed: wIdx < hintWords,
+              isPeekedFlag: peekedFlags.contains(wIdx),
+              green: green,
+              red: red,
+            ),
+            if (isActive && checkpointWords.contains(wIdx))
+              Tooltip(
+                message: 'وقفة تنفّس — يتم التحقّق تلقائيًا هنا',
+                child: Container(
+                  width: 5,
+                  height: 5,
+                  margin: const EdgeInsets.symmetric(horizontal: 1),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: p.brandAccent.withValues(alpha: 0.65),
+                  ),
+                ),
+              ),
+          ],
+          // Inline Mushaf Ayah Rosette
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 3),
+            child: AyahRosette(
+              label: formatNum(verse.verseNumber),
+              strokeColor: isNoted
+                  ? accent
+                  : (isPassed ? green : (isActive ? p.brandAccent : p.textMuted.withValues(alpha: 0.55))),
+              fillColor: p.bgSurface,
+              textColor: isNoted
+                  ? accent
+                  : (isPassed ? green : (isActive ? p.textPrimary : p.textMuted)),
+              size: isActive ? 25 : 21,
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (!canTapAyah) return content;
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: () {
+        if (isNoted) {
+          widget.onInspectAyah(verse);
+        } else {
+          ctrl.selectAyahIndex(index);
+        }
+      },
+      child: content,
+    );
+  }
+
+  Widget _buildInlineWord({
+    required CanonicalVerse verse,
+    required String word,
+    required int wIdx,
+    required double fontSize,
+    required bool isActiveAyah,
+    required bool isPreviousAyah,
+    required bool isUpcomingAyah,
+    required AyahTakeResult? result,
+    required bool isPassedAyah,
+    required bool isNotedAyah,
+    required bool isFlaggedWord,
+    required bool isHintRevealed,
+    required bool isPeekedFlag,
+    required Color green,
+    required Color red,
+  }) {
+    final policy = ctrl.hidePolicy;
+    final isVerifiedPrefixWord = isActiveAyah && wIdx < ctrl.passedPrefixDisplayCount;
+    final isResumeStartWord =
+        isActiveAyah && ctrl.hasMidAyahResume && wIdx == ctrl.ayahResumeDisplayWord && !isPassedAyah;
+    final isSettledRevealed = isActiveAyah &&
+        policy == ReciteHidePolicy.revealSettled &&
+        ctrl.isListening &&
+        wIdx < ctrl.liveSettledRevealCount;
+    final isHoldPeeked = ctrl.isWordTemporarilyPeeked(verse.verseNumber, wIdx);
+    final isCursorWord =
+        isActiveAyah && ((ctrl.isListening && wIdx == ctrl.liveCursorDisplayIdx) || isResumeStartWord);
+
+    // Previous ayahs stay fully readable in calm Mushaf ink (true Tarteel context!).
+    // Active ayah obeys `hidePolicy` strictly with zero false spoilers.
+    // Upcoming ayahs stay hidden in hidden/word-by-word mode so memory is tested fairly.
+    final isRevealed = isPreviousAyah ||
+        policy == ReciteHidePolicy.visible ||
+        isPassedAyah ||
+        isVerifiedPrefixWord ||
+        isSettledRevealed ||
+        isHintRevealed ||
+        isPeekedFlag ||
+        isFlaggedWord ||
+        isHoldPeeked;
+
+    AyahFlagInfo? flagObj;
+    if (isFlaggedWord && result != null) {
+      for (final f in result.flags) {
+        if (f.displayWordIndex == wIdx) {
+          flagObj = f;
+          break;
+        }
+      }
+    }
+    final flagColor = flagObj != null ? TajweedColors.forFlag(p, flagObj) : red;
+
+    Color fg = isPreviousAyah
+        ? (isPassedAyah ? p.textPrimary.withValues(alpha: 0.85) : p.textSecondary)
+        : (isUpcomingAyah ? p.textSecondary.withValues(alpha: 0.65) : p.textPrimary);
+    Color bg = Colors.transparent;
+    Border? border;
+    TextDecoration? deco;
+
+    if (isFlaggedWord && isNotedAyah) {
+      fg = flagColor;
+      bg = flagColor.withValues(alpha: p.isDark ? 0.24 : 0.12);
+      deco = TextDecoration.underline;
+    } else if (isHoldPeeked && !isPassedAyah) {
+      fg = p.brandAccent;
+      bg = p.brandAccent.withValues(alpha: p.isDark ? 0.18 : 0.12);
+    } else if (isPassedAyah && isActiveAyah) {
+      fg = green;
+    } else if (isVerifiedPrefixWord) {
+      fg = green;
+      bg = green.withValues(alpha: p.isDark ? 0.11 : 0.055);
+    } else if (isSettledRevealed) {
+      fg = p.textPrimary;
+      bg = p.brandAccent.withValues(alpha: p.isDark ? 0.12 : 0.075);
+    } else if (!isRevealed) {
+      bg = isCursorWord
+          ? p.brandAccent.withValues(alpha: p.isDark ? 0.20 : 0.13)
+          : p.textMuted.withValues(alpha: isUpcomingAyah ? (p.isDark ? 0.09 : 0.055) : (p.isDark ? 0.14 : 0.085));
+      if (isCursorWord) {
+        border = Border(bottom: BorderSide(color: p.brandAccent, width: 2.2));
+      }
+    }
+
+    final wordBox = AnimatedContainer(
+      duration: const Duration(milliseconds: 140),
+      curve: Curves.easeOutCubic,
+      padding: EdgeInsets.symmetric(horizontal: isRevealed ? 2.5 : 4, vertical: 1),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(6),
+        border: border,
+      ),
+      child: AnimatedOpacity(
+        opacity: isRevealed ? (isHoldPeeked ? 0.88 : 1.0) : 0.0,
+        duration: const Duration(milliseconds: 140),
+        curve: Curves.easeOutCubic,
+        child: Text(
+          word,
+          textDirection: TextDirection.rtl,
+          style: TextStyle(
+            fontFamily: ctrl.effectiveRiwaya.fontFamily,
+            fontSize: fontSize,
+            height: 1.85,
+            color: fg,
+            decoration: deco,
+            decorationColor: flagColor,
+            decorationThickness: 2.0,
+          ),
+        ),
+      ),
+    );
+
+    if (flagObj != null && isNotedAyah) {
+      return GestureDetector(
+        onTap: () => widget.onInspectFlag(verse, flagObj!),
+        child: wordBox,
+      );
+    }
+    if (!isRevealed && isActiveAyah) {
+      return GestureDetector(
+        onTap: () => ctrl.revealWord(verse.verseNumber, wIdx),
+        child: wordBox,
+      );
+    }
+    return wordBox;
+  }
+}

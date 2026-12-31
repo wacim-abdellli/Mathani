@@ -79,6 +79,19 @@ enum ReciteHidePolicy {
   final String labelAr;
 }
 
+/// Visual layout style for the Tasmee'a canvas.
+enum ReciteCanvasStyle {
+  /// Default (Tarteel-inspired): continuous flowing Mushaf page with full
+  /// previous ayahs visible above and upcoming ayahs flowing below.
+  mushafFlow('مصحف متصل'),
+
+  /// Focused single-ayah stage.
+  singleFocus('تركيز آية');
+
+  const ReciteCanvasStyle(this.labelAr);
+  final String labelAr;
+}
+
 enum ReciteStage {
   /// Non-Hafs (Warsh / Qalun): offers zero-download Self-Recite immediately
   /// without forcing a 56 MB Hafs model download.

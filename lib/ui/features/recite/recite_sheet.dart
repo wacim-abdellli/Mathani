@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../../data/services/tajweed_former_service.dart' show AudioHealthStatus;
 import '../../../domain/models/quran_models.dart';
 import '../../../domain/use_cases/fsrs_and_recall.dart';
 import '../../core/design_system/atlas_tokens.dart';
@@ -13,6 +14,7 @@ import '../app_shell/view_models/app_view_model.dart';
 import 'recite_ayah_stage.dart';
 import 'recite_controller.dart';
 import 'recite_models.dart';
+import 'recite_mushaf_stage.dart';
 import 'recite_summary_view.dart';
 import 'recite_word_inspector_sheet.dart';
 
@@ -550,24 +552,43 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                     verse: v,
                   ),
                 )
-              : ReciteAyahStage(
-                  ctrl: _ctrl,
-                  palette: p,
-                  scrollController: _scrollCtrl,
-                  onInspectFlag: (v, f) => showReciteWordInspector(
-                    context: context,
-                    ctrl: _ctrl,
-                    palette: p,
-                    verse: v,
-                    flag: f,
-                  ),
-                  onInspectAyah: (v) => showReciteWordInspector(
-                    context: context,
-                    ctrl: _ctrl,
-                    palette: p,
-                    verse: v,
-                  ),
-                ),
+              : (_ctrl.canvasStyle == ReciteCanvasStyle.mushafFlow
+                  ? ReciteMushafStage(
+                      ctrl: _ctrl,
+                      palette: p,
+                      scrollController: _scrollCtrl,
+                      onInspectFlag: (v, f) => showReciteWordInspector(
+                        context: context,
+                        ctrl: _ctrl,
+                        palette: p,
+                        verse: v,
+                        flag: f,
+                      ),
+                      onInspectAyah: (v) => showReciteWordInspector(
+                        context: context,
+                        ctrl: _ctrl,
+                        palette: p,
+                        verse: v,
+                      ),
+                    )
+                  : ReciteAyahStage(
+                      ctrl: _ctrl,
+                      palette: p,
+                      scrollController: _scrollCtrl,
+                      onInspectFlag: (v, f) => showReciteWordInspector(
+                        context: context,
+                        ctrl: _ctrl,
+                        palette: p,
+                        verse: v,
+                        flag: f,
+                      ),
+                      onInspectAyah: (v) => showReciteWordInspector(
+                        context: context,
+                        ctrl: _ctrl,
+                        palette: p,
+                        verse: v,
+                      ),
+                    )),
         ),
         if (_ctrl.showDiagnostics && _ctrl.diagJson != null && !_ctrl.showResults)
           Container(
@@ -588,6 +609,15 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
           ),
         if (widget.vm.playingVerse != null)
           QuranMiniPlayerDock(vm: widget.vm, palette: p),
+        if (!_ctrl.showResults &&
+            _ctrl.audioHealthStatus != AudioHealthStatus.good &&
+            (_ctrl.isListening || _ctrl.isEvaluating))
+          _buildAudioHealthBanner(),
+        if (!_ctrl.showResults &&
+            _ctrl.canvasStyle == ReciteCanvasStyle.mushafFlow &&
+            _ctrl.activeVerse != null &&
+            _ctrl.resultFor(_ctrl.activeVerse!.verseNumber)?.isActiveNote == true)
+          _buildDockedMistakeBar(_ctrl.activeVerse!),
         if (!_ctrl.showResults && !_ctrl.isSelfReciteMode) _buildQuietStatusStrip(),
         if (!_ctrl.showResults) _buildBottomDock(),
       ],
@@ -658,18 +688,7 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
               ),
               if (_ctrl.isListening) ...[
                 const SizedBox(width: 8),
-                SizedBox(
-                  width: 40,
-                  height: 4,
-                  child: ClipRRect(
-                    borderRadius: AtlasRadii.pillBorder,
-                    child: LinearProgressIndicator(
-                      value: _ctrl.micLevel.clamp(0.08, 1.0),
-                      backgroundColor: p.borderSubtle,
-                      valueColor: AlwaysStoppedAnimation(red),
-                    ),
-                  ),
-                ),
+                _buildLiveWaveformBars(color: _ctrl.isSpeaking ? green : red),
               ],
             ],
           ),
@@ -817,7 +836,6 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
         _ctrl.resultFor(_ctrl.activeVerse!.verseNumber)?.isActiveNote == true;
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(18, 10, 18, 12),
       decoration: BoxDecoration(
         color: p.bgSurface,
         border: Border(top: BorderSide(color: p.borderSubtle.withValues(alpha: 0.6))),
@@ -825,69 +843,272 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            children: [
-              // Right (RTL start): Manual Done pill when listening in manual mode, else Hide/Show toggle
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: (_ctrl.isListening && _ctrl.rhythm == ReciteRhythm.manual)
-                      ? FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: green,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                            shape: RoundedRectangleBorder(borderRadius: AtlasRadii.pillBorder),
-                          ),
-                          onPressed: () => _ctrl.finishCurrentAyahManually(continueHandsFree: true),
-                          icon: const Icon(Icons.check_rounded, size: 18),
-                          label: const Text('تحقّق', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800)),
-                        )
-                      : _dockSidePill(
-                          icon: isVisible ? Icons.visibility_rounded : Icons.visibility_off_rounded,
-                          label: isVisible ? 'ظاهر' : 'كلمة بكلمة',
-                          active: !isVisible,
-                          onTap: () => _ctrl.setHidePolicy(
-                            isVisible ? ReciteHidePolicy.revealSettled : ReciteHidePolicy.visible,
-                          ),
-                        ),
+          // Slim deterministic analyzing bar integrated into the dock top edge (0px jump!).
+          SizedBox(
+            height: 3.0,
+            child: AnimatedOpacity(
+              opacity: _ctrl.isEvaluating ? 1.0 : 0.0,
+              duration: const Duration(milliseconds: 160),
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(
+                  begin: 0.0,
+                  end: _ctrl.isEvaluating ? _ctrl.evalProgress.clamp(0.08, 1.0) : 0.0,
+                ),
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOutCubic,
+                builder: (_, val, _) => LinearProgressIndicator(
+                  value: val,
+                  minHeight: 3.0,
+                  backgroundColor: p.brandAccent.withValues(alpha: p.isDark ? 0.16 : 0.10),
+                  valueColor: AlwaysStoppedAnimation(p.brandAccent),
                 ),
               ),
-              // Center: Hero Pulsing Mic FAB (or Results button when finished)
-              if (finished)
-                FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: p.brandAccent,
-                    foregroundColor: const Color(0xFF2B1B05),
-                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: AtlasRadii.pillBorder),
-                  ),
-                  onPressed: _ctrl.openSummary,
-                  icon: const Icon(Icons.emoji_events_rounded, size: 20),
-                  label: const Text('عرض النتيجة', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
-                )
-              else
-                _buildHeroMicFab(red: red, hasRedNote: activeHasRed),
-              // Left (RTL end): Hint pill
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: _dockSidePill(
-                    icon: Icons.lightbulb_outline_rounded,
-                    label: 'تلميح',
-                    glow: _ctrl.suggestHintGlow,
-                    onTap: _ctrl.activeVerse == null ? null : _ctrl.triggerTieredHint,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 8, 18, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    // Right (RTL start): Manual Done pill when listening in manual mode, else Hide/Show toggle
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: (_ctrl.isListening && _ctrl.rhythm == ReciteRhythm.manual)
+                            ? FilledButton.icon(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: green,
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                  shape: RoundedRectangleBorder(borderRadius: AtlasRadii.pillBorder),
+                                ),
+                                onPressed: () => _ctrl.finishCurrentAyahManually(continueHandsFree: true),
+                                icon: const Icon(Icons.check_rounded, size: 18),
+                                label: const Text('تحقّق', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800)),
+                              )
+                            : _dockSidePill(
+                                icon: isVisible ? Icons.visibility_rounded : Icons.visibility_off_rounded,
+                                label: isVisible ? 'ظاهر' : 'كلمة بكلمة',
+                                active: !isVisible,
+                                onTap: () => _ctrl.setHidePolicy(
+                                  isVisible ? ReciteHidePolicy.revealSettled : ReciteHidePolicy.visible,
+                                ),
+                              ),
+                      ),
+                    ),
+                    // Center: Hero Pulsing Mic FAB (or Results button when finished)
+                    if (finished)
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: p.brandAccent,
+                          foregroundColor: const Color(0xFF2B1B05),
+                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+                          shape: RoundedRectangleBorder(borderRadius: AtlasRadii.pillBorder),
+                        ),
+                        onPressed: _ctrl.openSummary,
+                        icon: const Icon(Icons.emoji_events_rounded, size: 20),
+                        label: const Text('عرض النتيجة', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+                      )
+                    else
+                      _buildHeroMicFab(red: red, hasRedNote: activeHasRed),
+                    // Left (RTL end): Tarteel-style Hold-to-Peek + Tap-for-Hint pill
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: GestureDetector(
+                          onLongPressStart: _ctrl.activeVerse == null ? null : (_) => _ctrl.startHoldPeek(),
+                          onLongPressEnd: _ctrl.activeVerse == null ? null : (_) => _ctrl.endHoldPeek(),
+                          onLongPressCancel: _ctrl.endHoldPeek,
+                          child: _dockSidePill(
+                            icon: _ctrl.isHoldingPeek
+                                ? Icons.visibility_rounded
+                                : Icons.lightbulb_outline_rounded,
+                            label: _ctrl.isHoldingPeek ? 'معاينة...' : 'تلميح',
+                            active: _ctrl.isHoldingPeek,
+                            glow: _ctrl.suggestHintGlow,
+                            onTap: _ctrl.activeVerse == null ? null : _ctrl.triggerTieredHint,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'اضغط مطوّلًا على «تلميح» لنظرة سريعة • التنبيهات مساعدة ولا تُغني عن معلّم مُجاز.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 9.6, color: p.textMuted),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAudioHealthBanner() {
+    final amber = TajweedColors.experimentalAmber(p);
+    final icon = switch (_ctrl.audioHealthStatus) {
+      AudioHealthStatus.tooFar => Icons.hearing_disabled_rounded,
+      AudioHealthStatus.noisy => Icons.graphic_eq_rounded,
+      AudioHealthStatus.clipping => Icons.volume_up_rounded,
+      AudioHealthStatus.good => Icons.check_circle_outline_rounded,
+    };
+    return Container(
+      margin: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+      decoration: BoxDecoration(
+        color: amber.withValues(alpha: p.isDark ? 0.18 : 0.11),
+        borderRadius: AtlasRadii.mdBorder,
+        border: Border.all(color: amber.withValues(alpha: 0.55)),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 16, color: amber),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              _ctrl.audioHealthNoticeAr ?? '',
+              style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: amber),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDockedMistakeBar(CanonicalVerse verse) {
+    final res = _ctrl.resultFor(verse.verseNumber);
+    if (res == null || !res.isActiveNote) return const SizedBox.shrink();
+    final primaryFlag = res.flags.first;
+    final accent = TajweedColors.forFlag(p, primaryFlag);
+    final green = TajweedColors.verifiedGreen(p);
+    final hasWav = _ctrl.wavFor(verse.verseNumber) != null;
+    final isPlayingOwn = _ctrl.replayingOwnVoice && _ctrl.replayingVerse == verse.verseNumber;
+    final qariPlaying = _ctrl.isQariPlayingVerse(verse.verseNumber);
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+      padding: const EdgeInsets.fromLTRB(12, 9, 10, 6),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: p.isDark ? 0.16 : 0.08),
+        borderRadius: BorderRadius.circular(AtlasRadii.lg),
+        border: Border.all(color: accent.withValues(alpha: 0.55), width: 1.25),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            borderRadius: AtlasRadii.smBorder,
+            onTap: () => showReciteWordInspector(
+              context: context,
+              ctrl: _ctrl,
+              palette: p,
+              verse: verse,
+              flag: primaryFlag,
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.error_rounded, size: 18, color: accent),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    primaryFlag.expectedArabic != null && primaryFlag.heardArabic != null
+                        ? '${primaryFlag.labelAr} • ${primaryFlag.expectedArabic} ← ${primaryFlag.heardArabic}'
+                        : primaryFlag.labelAr,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: accent),
                   ),
                 ),
+                Icon(Icons.chevron_left_rounded, size: 18, color: accent.withValues(alpha: 0.8)),
+              ],
+            ),
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 4,
+            runSpacing: 2,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  foregroundColor: p.textPrimary,
+                ),
+                onPressed: () => _ctrl.playQariForAyah(verse.verseNumber),
+                icon: Icon(qariPlaying ? Icons.stop_rounded : Icons.volume_up_rounded, size: 16),
+                label: Text(qariPlaying ? 'إيقاف' : 'القارئ', style: const TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700)),
+              ),
+              if (hasWav)
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    foregroundColor: accent,
+                  ),
+                  onPressed: () => _ctrl.playOwnVoice(verse.verseNumber),
+                  icon: Icon(isPlayingOwn ? Icons.stop_rounded : Icons.headphones_rounded, size: 16),
+                  label: Text(
+                    isPlayingOwn
+                        ? 'إيقاف'
+                        : (_ctrl.wavDurationSeconds(verse.verseNumber) != null
+                            ? 'تسجيلك (${formatNum(_ctrl.wavDurationSeconds(verse.verseNumber)!)}ث)'
+                            : 'تسجيلك'),
+                    style: const TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              if (_ctrl.hasMidAyahResume)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    foregroundColor: p.textSecondary,
+                  ),
+                  onPressed: () => _ctrl.restartAyahFromBeginning(verse.verseNumber),
+                  child: const Text('من أول الآية', style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w700)),
+                ),
+              TextButton(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  foregroundColor: green,
+                ),
+                onPressed: () => _ctrl.dismissAyahNote(verse.verseNumber),
+                child: const Text('تلاوتي صحيحة', style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w700)),
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          Text(
-            'التنبيهات الآلية مساعدة ولا تُغني عن معلّم مُجاز.',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 9.8, color: p.textMuted),
-          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLiveWaveformBars({required Color color}) {
+    final bars = _ctrl.waveformBars;
+    final start = bars.length > 9 ? bars.length - 9 : 0;
+    return SizedBox(
+      height: 16,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          for (var i = start; i < bars.length; i++)
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 90),
+              width: 2.6,
+              height: (3.0 + bars[i] * 12.0).clamp(3.0, 15.0),
+              margin: const EdgeInsets.symmetric(horizontal: 1.0),
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.45 + bars[i] * 0.55),
+                borderRadius: AtlasRadii.pillBorder,
+              ),
+            ),
         ],
       ),
     );
@@ -1074,6 +1295,45 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                   ),
                   const SizedBox(height: 14),
                 ],
+                Text('عرض التسميع', style: AtlasTypography.caption(p.textSecondary)),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    for (final s in ReciteCanvasStyle.values)
+                      Expanded(
+                        child: Padding(
+                          padding: EdgeInsets.only(
+                            left: s == ReciteCanvasStyle.singleFocus ? 0 : 6,
+                          ),
+                          child: _optionButton(
+                            s.labelAr,
+                            _ctrl.canvasStyle == s,
+                            () => _ctrl.setCanvasStyle(s),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Text('حجم خط المصحف', style: AtlasTypography.caption(p.textSecondary)),
+                    const Spacer(),
+                    Text(
+                      '${formatNum((_ctrl.mushafFontScale * 100).round())}%',
+                      style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w700, color: p.brandAccent),
+                    ),
+                  ],
+                ),
+                Slider(
+                  min: 0.85,
+                  max: 1.35,
+                  divisions: 10,
+                  value: _ctrl.mushafFontScale,
+                  activeColor: p.brandAccent,
+                  onChanged: _ctrl.setMushafFontScale,
+                ),
+                const SizedBox(height: 6),
                 Text('إظهار نص الآية', style: AtlasTypography.caption(p.textSecondary)),
                 const SizedBox(height: 6),
                 Wrap(
@@ -1146,6 +1406,15 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                     ),
                   ],
                   const Divider(height: 22),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('فحص وقفات الآيات الطويلة',
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                    subtitle: const Text('يتحقّق تلقائيًا عند وقفات التنفّس دون انتظار نهاية الآية',
+                        style: TextStyle(fontSize: 11)),
+                    value: _ctrl.longAyahCheckpoints,
+                    onChanged: _ctrl.setLongAyahCheckpoints,
+                  ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('استمرار الميكروفون بعد الخطأ',

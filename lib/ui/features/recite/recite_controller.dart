@@ -57,6 +57,11 @@ class ReciteController extends ChangeNotifier {
       _selectedBranchIdx = null;
     }
     _effectiveRiwaya = vm.riwaya;
+    _canvasStyle = vm.reciteCanvasStyleName == ReciteCanvasStyle.singleFocus.name
+        ? ReciteCanvasStyle.singleFocus
+        : ReciteCanvasStyle.mushafFlow;
+    _mushafFontScale = vm.reciteFontScale.clamp(0.85, 1.35);
+    _longAyahCheckpoints = vm.reciteLongAyahCheckpoints;
   }
 
   final AppViewModel vm;
@@ -122,6 +127,9 @@ class ReciteController extends ChangeNotifier {
   bool _showRawPhonetics = false;
   bool _showDiagnostics = false;
   bool _longAyahCheckpoints = true;
+  ReciteCanvasStyle _canvasStyle = ReciteCanvasStyle.mushafFlow;
+  double _mushafFontScale = 1.0;
+  bool _isHoldingPeek = false;
   String? _diagJson;
   String? _inlineNoticeAr;
   final Map<int, List<TajweedRuleGuideItem>> _tajweedGuideCache = {};
@@ -233,6 +241,9 @@ class ReciteController extends ChangeNotifier {
   bool get showRawPhonetics => _showRawPhonetics;
   bool get showDiagnostics => _showDiagnostics;
   bool get longAyahCheckpoints => _longAyahCheckpoints;
+  ReciteCanvasStyle get canvasStyle => _canvasStyle;
+  double get mushafFontScale => _mushafFontScale;
+  bool get isHoldingPeek => _isHoldingPeek;
   AudioHealthStatus get audioHealthStatus => _audioMonitor.status;
   String? get audioHealthNoticeAr => _audioMonitor.noticeAr;
   List<double> get waveformBars => List.unmodifiable(_waveformBars);
@@ -642,7 +653,50 @@ class ReciteController extends ChangeNotifier {
   void setLongAyahCheckpoints(bool enabled) {
     if (_longAyahCheckpoints == enabled) return;
     _longAyahCheckpoints = enabled;
+    vm.saveRecitePreferences(longAyahCheckpoints: enabled);
     _safeNotify();
+  }
+
+  void setCanvasStyle(ReciteCanvasStyle style) {
+    if (_canvasStyle == style) return;
+    _canvasStyle = style;
+    vm.saveRecitePreferences(canvasStyleName: style.name);
+    _safeNotify();
+  }
+
+  void setMushafFontScale(double scale) {
+    final next = scale.clamp(0.85, 1.35);
+    if ((_mushafFontScale - next).abs() < 0.001) return;
+    _mushafFontScale = next;
+    vm.saveRecitePreferences(fontScale: next);
+    _safeNotify();
+  }
+
+  /// Tarteel-style Hold-to-Peek: temporarily reveals up to 4 upcoming words
+  /// while pressed without stopping or interrupting the active microphone.
+  void startHoldPeek() {
+    if (_isHoldingPeek) return;
+    HapticFeedback.selectionClick();
+    _isHoldingPeek = true;
+    _suggestHintGlow = false;
+    _safeNotify();
+  }
+
+  void endHoldPeek() {
+    if (!_isHoldingPeek) return;
+    _isHoldingPeek = false;
+    _safeNotify();
+  }
+
+  bool isWordTemporarilyPeeked(int verseNumber, int displayWordIdx) {
+    if (!_isHoldingPeek) return false;
+    final active = activeVerse;
+    if (active == null || active.verseNumber != verseNumber) return false;
+    final frontier = math.max(
+      _passedPrefixDisplayCount,
+      math.max(_liveSettledRevealCount, _hintWordCountByVerse[verseNumber] ?? 0),
+    );
+    return displayWordIdx >= frontier && displayWordIdx < frontier + 4;
   }
 
   /// Display word indices where natural breath/clause checkpoints exist on
