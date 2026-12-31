@@ -342,11 +342,7 @@ class HomeScreen extends StatelessWidget {
                         ),
                         onPressed: () async {
                           if (vm.playingVerse == null) {
-                            final ok = await vm.playSurah(
-                              fromVerse: savedPos != null && savedPos.verseNumber > 1
-                                  ? savedPos.verseNumber
-                                  : 1,
-                            );
+                            final ok = await vm.playSurah(fromVerse: 1);
                             if (!ok) return;
                           }
                           if (!context.mounted) return;

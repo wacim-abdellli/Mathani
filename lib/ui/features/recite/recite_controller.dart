@@ -183,7 +183,7 @@ class ReciteController extends ChangeNotifier {
 
   // Progress & results
   int _activeIdx = 0;
-  bool _resumedFromSaved = false;
+  int? _availableResumeVerse;
   bool _showResults = false;
   bool _sessionSaved = false;
   int? _savedNextReviewDays;
@@ -321,8 +321,9 @@ class ReciteController extends ChangeNotifier {
   }
 
   int get activeIdx => _activeIdx;
-  bool get isShowingResumedPrompt =>
-      _resumedFromSaved && _resultsByVerse.isEmpty && _activeIdx > 0;
+  int? get availableResumeVerse =>
+      (_resultsByVerse.isEmpty && _activeIdx == 0) ? _availableResumeVerse : null;
+  bool get isShowingResumedPrompt => availableResumeVerse != null;
   bool get hasResumeProgress => _activeIdx > 0 || _resultsByVerse.isNotEmpty;
   bool get showResults => _showResults;
   int? get savedNextReviewDays => _savedNextReviewDays;
@@ -347,16 +348,33 @@ class ReciteController extends ChangeNotifier {
 
   void _restoreResumePoint() {
     if (_scopeKind == ReciteScopeKind.retryNoted) return;
+    _availableResumeVerse = null;
     final savedVerse = vm.savedReciteResumeVerse(_resumeScopeKey);
     if (savedVerse == null) return;
     final list = activeVerses;
     final idx = list.indexWhere((v) => v.verseNumber == savedVerse);
     if (idx > 0) {
-      _activeIdx = idx;
-      _resumedFromSaved = true;
-      _isPaused = true;
-      _calmHintAr = 'استئناف من الآية ${formatNum(savedVerse)} — اضغط الميكروفون للمتابعة';
+      // Always start cleanly from Ayah 1 by default; offer the saved verse
+      // as an optional 1-tap resume chip instead of silently jumping ahead.
+      _availableResumeVerse = savedVerse;
     }
+  }
+
+  /// Jumps directly to the saved resume verse when the learner explicitly taps
+  /// the optional resume chip.
+  void jumpToSavedResumeVerse() {
+    final savedVerse = availableResumeVerse;
+    if (savedVerse == null || _isListening || _isEvaluating) return;
+    final list = activeVerses;
+    final idx = list.indexWhere((v) => v.verseNumber == savedVerse);
+    if (idx < 0) return;
+    _activeIdx = idx;
+    _availableResumeVerse = null;
+    _clearActiveAyahSpanProgress();
+    _pausedOnNote = _resultsByVerse[activeVerse?.verseNumber]?.isActiveNote == true;
+    _calmHintAr = 'متابعة من الآية ${formatNum(savedVerse)} — اضغط الميكروفون للبدء';
+    if (_showTajweedGuide) unawaited(_loadTajweedGuideForActive());
+    _safeNotify();
   }
 
   String? takeSnackNotice() {
@@ -928,7 +946,7 @@ class ReciteController extends ChangeNotifier {
     if (isHoldingActiveAyah && idx > _activeIdx) return;
     cancelAutoRetry();
     _activeIdx = idx.clamp(0, list.length - 1);
-    _resumedFromSaved = false;
+    _availableResumeVerse = null;
     _clearActiveAyahSpanProgress();
     _pausedOnNote = _resultsByVerse[activeVerse?.verseNumber]?.isActiveNote == true;
     _calmHintAr = null;
@@ -976,7 +994,7 @@ class ReciteController extends ChangeNotifier {
 
   void _resetStateFields() {
     _activeIdx = 0;
-    _resumedFromSaved = false;
+    _availableResumeVerse = null;
     _resultsByVerse.clear();
     _hintWordCountByVerse.clear();
     _hintCueShownByVerse.clear();
@@ -1590,7 +1608,7 @@ class ReciteController extends ChangeNotifier {
           place.nextAyahIdx != null &&
           _resultsByVerse.isEmpty) {
         _activeIdx = place.nextAyahIdx!;
-        _resumedFromSaved = false;
+        _availableResumeVerse = null;
         _clearActiveAyahSpanProgress();
         verse = activeVerse!;
         dispWords = displayWordsFor(verse);
@@ -2481,7 +2499,7 @@ class ReciteController extends ChangeNotifier {
 
       _resultsByVerse[verse.verseNumber] = takeResult;
       _syncMistakeBankForResult(verse, takeResult);
-      _resumedFromSaved = false;
+      _availableResumeVerse = null;
       _liveSettledRevealCount = 0;
       _liveCursorDisplayIdx = 0;
       _clearActiveAyahSpanProgress();

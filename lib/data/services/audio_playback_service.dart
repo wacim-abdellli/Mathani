@@ -415,7 +415,9 @@ class AudioPlaybackService {
       }
     });
 
-    final targetStartMs = (startSpan != null && startSpan.startMs > 0) ? startSpan.startMs : 0;
+    final targetStartMs = (startVerse == 1 && endVerse == null)
+        ? 0
+        : ((startSpan != null && startSpan.startMs > 0) ? startSpan.startMs : 0);
     if (targetStartMs > 0) {
       _pendingSeekStartMs = targetStartMs;
       _seekGuardUntil = DateTime.now().add(const Duration(seconds: 3));

@@ -120,7 +120,7 @@ class _ReciteMushafStageState extends State<ReciteMushafStage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (ctrl.isShowingResumedPrompt)
+        if (ctrl.availableResumeVerse != null)
           Container(
             margin: const EdgeInsets.fromLTRB(14, 8, 14, 4),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
@@ -135,7 +135,7 @@ class _ReciteMushafStageState extends State<ReciteMushafStage> {
                 const SizedBox(width: 7),
                 Expanded(
                   child: Text(
-                    'تستكمل من الآية ${formatNum(verses[safeIdx].verseNumber)}',
+                    'توقّفت سابقًا عند الآية ${formatNum(ctrl.availableResumeVerse!)}',
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w800,
@@ -149,10 +149,10 @@ class _ReciteMushafStageState extends State<ReciteMushafStage> {
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     foregroundColor: p.isDark ? p.brandAccent : p.brandPrimary,
                   ),
-                  onPressed: ctrl.restartScopeFromBeginning,
-                  child: const Text(
-                    'البدء من الآية ١',
-                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                  onPressed: ctrl.jumpToSavedResumeVerse,
+                  child: Text(
+                    'متابعة من الآية ${formatNum(ctrl.availableResumeVerse!)}',
+                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
                   ),
                 ),
               ],

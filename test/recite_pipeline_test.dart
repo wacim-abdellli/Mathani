@@ -13,6 +13,7 @@ import 'package:ayah_atlas/domain/use_cases/fsrs_and_recall.dart';
 import 'package:ayah_atlas/domain/use_cases/tajweed_feedback_engine.dart';
 import 'package:ayah_atlas/domain/use_cases/tajweed_multihead_audit.dart';
 import 'package:ayah_atlas/domain/use_cases/tajweed_phoneme_formatter.dart';
+import 'package:ayah_atlas/ui/core/widgets/quran_motif_icon.dart' show AyahCueKind;
 import 'package:ayah_atlas/ui/features/app_shell/view_models/app_view_model.dart';
 import 'package:ayah_atlas/ui/features/recite/recite_controller.dart';
 import 'package:ayah_atlas/ui/features/recite/recite_models.dart';
@@ -614,11 +615,15 @@ void main() {
       expect(ctrl.showLiveMirror, isFalse);
       expect(ctrl.evalProgress, 0.0);
       expect(ctrl.evalStageLabelAr, '');
-      // Enter self-recite mode to verify exact resume point restores to verse 3 (idx 2).
+      // Enter self-recite mode: starts cleanly at Ayah 1 (idx 0) and offers saved verse 3 as optional resume.
       ctrl.enterSelfReciteMode();
+      expect(ctrl.activeIdx, 0);
+      expect(ctrl.activeVerse?.verseNumber, 1);
+      expect(ctrl.isShowingResumedPrompt, isTrue);
+      expect(ctrl.availableResumeVerse, 3);
+      ctrl.jumpToSavedResumeVerse();
       expect(ctrl.activeIdx, 2);
       expect(ctrl.activeVerse?.verseNumber, 3);
-      expect(ctrl.isShowingResumedPrompt, isTrue);
       ctrl.dispose();
     });
 
@@ -971,6 +976,67 @@ void main() {
       expect(decoded.expectedWord, 'ٱلْقَيُّومُ');
       expect(decoded.missCount, 3);
       expect(decoded.cleanStreak, 1);
+    });
+  });
+
+  group('Step 3 — Default start at Ayah 1 regression', () {
+    test('ReciteController starts at Ayah 1 by default even with saved resume verse, and resumes on explicit tap', () async {
+      final storage = InMemoryLocalStorageService();
+      final vm = AppViewModel(
+        canonicalService: _TestCanonicalService(),
+        audioService: _TestAudioService(),
+        storageService: storage,
+      );
+      vm.saveReciteResumeVerse('s1_fullSurah_all', 2);
+
+      final spec = SurahTreeSpec(
+        surahNumber: 1,
+        nameAr: 'الفاتحة',
+        subtitleAr: '',
+        centralThemeAr: '',
+        hafsCount: 3,
+        warshCount: 3,
+        branches: [
+          TreeBranch(
+            branchId: 's1_b1',
+            titleAr: 'الفاتحة',
+            hintAr: '',
+            colorKey: ThematicColorKey.deepGold,
+            headerCue: AyahCueKind.emphasisCheck,
+            hafsRange: (1, 3),
+            warshRange: (1, 3),
+            blocks: const [],
+          ),
+        ],
+      );
+      CanonicalVerse mkV(int n, String txt) => CanonicalVerse(
+            verseUid: '1:$n',
+            editionId: kHafsEditionId,
+            surahNumber: 1,
+            verseNumber: n,
+            textUthmani: txt,
+            searchNormalized: txt,
+            sha256VerseHash: 'h$n',
+          );
+      final ctrl = ReciteController(
+        vm: vm,
+        specOverride: spec,
+        versesOverride: [
+          mkV(1, 'بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ'),
+          mkV(2, 'ٱلْحَمْدُ لِلَّهِ رَبِّ ٱلْعَٰلَمِينَ'),
+          mkV(3, 'ٱلرَّحْمَٰنِ ٱلرَّحِيمِ'),
+        ],
+      );
+      ctrl.enterSelfReciteMode();
+      expect(ctrl.activeIdx, 0);
+      expect(ctrl.activeVerse?.verseNumber, 1);
+      expect(ctrl.availableResumeVerse, 2);
+
+      ctrl.jumpToSavedResumeVerse();
+      expect(ctrl.activeIdx, 1);
+      expect(ctrl.activeVerse?.verseNumber, 2);
+      expect(ctrl.availableResumeVerse, isNull);
+      ctrl.dispose();
     });
   });
 }

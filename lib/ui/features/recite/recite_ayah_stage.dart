@@ -76,7 +76,7 @@ class ReciteAyahStage extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (ctrl.isShowingResumedPrompt)
+          if (ctrl.availableResumeVerse != null)
             Container(
               margin: const EdgeInsets.only(bottom: 8),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
@@ -91,7 +91,7 @@ class ReciteAyahStage extends StatelessWidget {
                   const SizedBox(width: 7),
                   Expanded(
                     child: Text(
-                      'تستكمل من الآية ${formatNum(activeVerse.verseNumber)}',
+                      'توقّفت سابقًا عند الآية ${formatNum(ctrl.availableResumeVerse!)}',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w800,
@@ -105,10 +105,10 @@ class ReciteAyahStage extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                       foregroundColor: p.isDark ? p.brandAccent : p.brandPrimary,
                     ),
-                    onPressed: ctrl.restartScopeFromBeginning,
-                    child: const Text(
-                      'البدء من الآية ١',
-                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                    onPressed: ctrl.jumpToSavedResumeVerse,
+                    child: Text(
+                      'متابعة من الآية ${formatNum(ctrl.availableResumeVerse!)}',
+                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
                     ),
                   ),
                 ],
