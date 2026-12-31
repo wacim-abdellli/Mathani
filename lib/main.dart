@@ -10,6 +10,7 @@ import 'data/services/audio_playback_service.dart';
 import 'data/services/canonical_asset_service.dart';
 import 'data/services/local_storage_service.dart';
 import 'data/services/tree_pack_service.dart';
+import 'domain/models/quran_models.dart' show NumeralStyle;
 import 'domain/use_cases/fsrs_and_recall.dart';
 import 'ui/core/theme.dart';
 import 'ui/core/widgets/immersive_quran_player.dart';
@@ -64,50 +65,86 @@ class AyahAtlasApp extends StatefulWidget {
 
 class _AyahAtlasAppState extends State<AyahAtlasApp> {
   bool _splashDone = false;
+  late bool _isDark = widget.vm.isDark;
+  late NumeralStyle _numeralStyle = widget.vm.numeralStyle;
 
   AppViewModel get vm => widget.vm;
 
   @override
+  void initState() {
+    super.initState();
+    vm.addListener(_onAppPrefsChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant AyahAtlasApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.vm != widget.vm) {
+      oldWidget.vm.removeListener(_onAppPrefsChanged);
+      widget.vm.addListener(_onAppPrefsChanged);
+      _isDark = widget.vm.isDark;
+      _numeralStyle = widget.vm.numeralStyle;
+    }
+  }
+
+  @override
+  void dispose() {
+    vm.removeListener(_onAppPrefsChanged);
+    super.dispose();
+  }
+
+  void _onAppPrefsChanged() {
+    if (vm.isDark != _isDark || vm.numeralStyle != _numeralStyle) {
+      setState(() {
+        _isDark = vm.isDark;
+        _numeralStyle = vm.numeralStyle;
+      });
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: vm,
-      builder: (context, _) {
-        AtlasDigits.style = vm.numeralStyle;
-        final palette = vm.isDark ? AtlasPalette.dark : AtlasPalette.light;
-        return MaterialApp(
-          debugShowCheckedModeBanner: false,
-          title: 'مَثاني',
-          locale: const Locale('ar'),
-          supportedLocales: const [Locale('ar'), Locale('en'), Locale('fr')],
-          localizationsDelegates: const [
-            GlobalMaterialLocalizations.delegate,
-            GlobalWidgetsLocalizations.delegate,
-            GlobalCupertinoLocalizations.delegate,
-          ],
-          theme: palette.isDark ? AtlasPalette.darkTheme : AtlasPalette.lightTheme,
-          home: Directionality(
-            textDirection: TextDirection.rtl,
-            child: ColoredBox(
-              color: palette.bgCanvas,
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 360),
-                switchInCurve: Curves.easeOutCubic,
-                switchOutCurve: Curves.easeInCubic,
-                child: !_splashDone
-                    ? AnimatedSplashScreen(
-                        key: const ValueKey('splash'),
-                        palette: palette,
-                        ready: vm.initialized,
-                        onFinished: () {
-                          if (mounted) setState(() => _splashDone = true);
-                        },
-                      )
-                    : _RootShell(key: const ValueKey('shell'), vm: vm, palette: palette),
-              ),
-            ),
+    AtlasDigits.style = _numeralStyle;
+    final palette = _isDark ? AtlasPalette.dark : AtlasPalette.light;
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'مَثاني',
+      locale: const Locale('ar'),
+      supportedLocales: const [Locale('ar'), Locale('en'), Locale('fr')],
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      theme: _isDark ? AtlasPalette.darkTheme : AtlasPalette.lightTheme,
+      home: Directionality(
+        textDirection: TextDirection.rtl,
+        child: ColoredBox(
+          color: palette.bgCanvas,
+          child: ListenableBuilder(
+            listenable: vm,
+            builder: (context, _) {
+              final livePalette = vm.isDark ? AtlasPalette.dark : AtlasPalette.light;
+              return !_splashDone
+                  ? AnimatedSplashScreen(
+                      key: const ValueKey('splash'),
+                      palette: livePalette,
+                      ready: vm.initialized,
+                      onFinished: () {
+                        if (mounted) setState(() => _splashDone = true);
+                      },
+                    )
+                  : RepaintBoundary(
+                      child: _RootShell(
+                        key: const ValueKey('shell'),
+                        vm: vm,
+                        palette: livePalette,
+                      ),
+                    );
+            },
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }

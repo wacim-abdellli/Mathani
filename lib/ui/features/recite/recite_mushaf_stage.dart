@@ -161,40 +161,42 @@ class _ReciteMushafStageState extends State<ReciteMushafStage> {
           child: SingleChildScrollView(
             controller: widget.scrollController,
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(14, 16, 14, 24),
-              decoration: BoxDecoration(
-                color: pageBg,
-                borderRadius: BorderRadius.circular(AtlasRadii.lg),
-                border: Border.all(color: pageBorder, width: 1.15),
-                boxShadow: p.isDark
-                    ? null
-                    : [
-                        BoxShadow(
-                          color: const Color(0xFF4A311E).withValues(alpha: 0.05),
-                          blurRadius: 12,
-                          offset: const Offset(0, 3),
-                        ),
-                      ],
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (showSurahHeader) _buildSurahBanner(showBasmalah: showBasmalah),
-                  // Flowing Mushaf verses — each ayah flows inline-wrapped with full
-                  // KFGQPC ligature fidelity and pixel-exact tap/hold targets.
-                  for (var i = 0; i < verses.length; i++)
-                    _buildAyahBand(
-                      verse: verses[i],
-                      index: i,
-                      activeIdx: safeIdx,
-                      green: green,
-                      red: red,
-                      hasPastMistake: mistakeSet.contains(verses[i].verseNumber),
-                    ),
-                  // Bottom breathing cushion so the last ayah can scroll to center.
-                  const SizedBox(height: 110),
-                ],
+            child: RepaintBoundary(
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(14, 16, 14, 24),
+                decoration: BoxDecoration(
+                  color: pageBg,
+                  borderRadius: BorderRadius.circular(AtlasRadii.lg),
+                  border: Border.all(color: pageBorder, width: 1.15),
+                  boxShadow: p.isDark
+                      ? null
+                      : [
+                          BoxShadow(
+                            color: const Color(0xFF4A311E).withValues(alpha: 0.05),
+                            blurRadius: 12,
+                            offset: const Offset(0, 3),
+                          ),
+                        ],
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (showSurahHeader) _buildSurahBanner(showBasmalah: showBasmalah),
+                    // Flowing Mushaf verses — each ayah flows inline-wrapped with full
+                    // KFGQPC ligature fidelity and pixel-exact tap/hold targets.
+                    for (var i = 0; i < verses.length; i++)
+                      _buildAyahBand(
+                        verse: verses[i],
+                        index: i,
+                        activeIdx: safeIdx,
+                        green: green,
+                        red: red,
+                        hasPastMistake: mistakeSet.contains(verses[i].verseNumber),
+                      ),
+                    // Bottom breathing cushion so the last ayah can scroll to center.
+                    const SizedBox(height: 110),
+                  ],
+                ),
               ),
             ),
           ),

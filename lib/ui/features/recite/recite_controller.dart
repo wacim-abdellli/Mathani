@@ -72,6 +72,9 @@ class ReciteController extends ChangeNotifier {
   final PreRollSpeechGate _speechGate = PreRollSpeechGate();
   final AudioEnvironmentMonitor _audioMonitor = AudioEnvironmentMonitor();
   final List<double> _waveformBars = List<double>.filled(12, 0.08, growable: true);
+  final ValueNotifier<double> micLevelNotifier = ValueNotifier<double>(0.0);
+  final ValueNotifier<List<double>> waveformNotifier =
+      ValueNotifier<List<double>>(List<double>.filled(12, 0.08));
   final AudioPlayer _replayPlayer = AudioPlayer();
   final List<Int16List> _handoffQueue = [];
 
@@ -247,7 +250,7 @@ class ReciteController extends ChangeNotifier {
   bool get isHoldingPeek => _isHoldingPeek;
   AudioHealthStatus get audioHealthStatus => _audioMonitor.status;
   String? get audioHealthNoticeAr => _audioMonitor.noticeAr;
-  List<double> get waveformBars => List.unmodifiable(_waveformBars);
+  List<double> get waveformBars => waveformNotifier.value;
   String? get diagJson => _diagJson;
   String? get inlineNoticeAr => _inlineNoticeAr;
 
@@ -277,7 +280,7 @@ class ReciteController extends ChangeNotifier {
   bool get showMidAyahRescue => _showMidAyahRescue;
   bool get replayingOwnVoice => _replayingOwnVoice;
   int? get replayingVerse => _replayingVerse;
-  double get micLevel => _micLevel;
+  double get micLevel => micLevelNotifier.value;
 
   String get settledArabic => _settledArabic;
   String get tailArabic => _tailArabic;
@@ -1325,6 +1328,9 @@ class ReciteController extends ChangeNotifier {
     for (var i = 0; i < _waveformBars.length; i++) {
       _waveformBars[i] = 0.08;
     }
+    waveformNotifier.value = List<double>.unmodifiable(_waveformBars);
+    micLevelNotifier.value = 0.0;
+    _micLevel = 0.0;
     _pausedOnNote = false;
     _isPaused = false;
     _isListening = true;
@@ -1350,7 +1356,7 @@ class ReciteController extends ChangeNotifier {
         onLevel: (lvl) {
           if ((lvl - _micLevel).abs() >= 0.04) {
             _micLevel = lvl;
-            _safeNotify();
+            micLevelNotifier.value = lvl;
           }
         },
         onError: (err) {
@@ -1406,6 +1412,7 @@ class ReciteController extends ChangeNotifier {
     if (!_isEvaluating) {
       _waveformBars.removeAt(0);
       _waveformBars.add(lvl.clamp(0.08, 1.0));
+      waveformNotifier.value = List<double>.unmodifiable(_waveformBars);
     }
     if (_isEvaluating) {
       if (!_speechGate.isMuted) {
@@ -2047,6 +2054,7 @@ class ReciteController extends ChangeNotifier {
     _isUsingSampleClip = false;
     _isSpeaking = false;
     _micLevel = 0.0;
+    micLevelNotifier.value = 0.0;
     _isEvaluating = false;
     _calmHintAr =
         'توقّفت لأنك انتقلت للآية ${formatNum(jumpedVerseNum)} — اضغط الميكروفون لإعادة الآية ${formatNum(verse.verseNumber)}.';
@@ -2147,6 +2155,7 @@ class ReciteController extends ChangeNotifier {
       await _mic.stop();
       _isListening = false;
       _micLevel = 0.0;
+    micLevelNotifier.value = 0.0;
     }
     _isSpeaking = false;
     _safeNotify();
@@ -2465,6 +2474,7 @@ class ReciteController extends ChangeNotifier {
         _isListening = false;
         _isUsingSampleClip = false;
         _micLevel = 0.0;
+    micLevelNotifier.value = 0.0;
         _safeNotify();
         return;
       }
@@ -2491,6 +2501,7 @@ class ReciteController extends ChangeNotifier {
         _isListening = false;
         _isUsingSampleClip = false;
         _micLevel = 0.0;
+    micLevelNotifier.value = 0.0;
         openSummary();
         return;
       }
@@ -2765,6 +2776,7 @@ class ReciteController extends ChangeNotifier {
     _isUsingSampleClip = false;
     _isSpeaking = false;
     _micLevel = 0.0;
+    micLevelNotifier.value = 0.0;
     _settledArabic = '';
     _tailArabic = '';
     _liveSettledRevealCount = 0;
@@ -2792,6 +2804,7 @@ class ReciteController extends ChangeNotifier {
     _isSpeaking = false;
     _isEvaluating = false;
     _micLevel = 0.0;
+    micLevelNotifier.value = 0.0;
     _settledArabic = '';
     _tailArabic = '';
     _liveSettledRevealCount = _passedPrefixDisplayCount;
@@ -2860,6 +2873,8 @@ class ReciteController extends ChangeNotifier {
     unawaited(_replayPlayer.dispose());
     unawaited(_mic.dispose());
     unawaited(_tf.cancelActiveSession());
+    micLevelNotifier.dispose();
+    waveformNotifier.dispose();
     _wavCache.clear();
     _cleanupTempWavFiles();
     super.dispose();

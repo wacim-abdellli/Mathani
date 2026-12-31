@@ -1091,27 +1091,31 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
   }
 
   Widget _buildLiveWaveformBars({required Color color}) {
-    final bars = _ctrl.waveformBars;
-    final start = bars.length > 9 ? bars.length - 9 : 0;
-    return SizedBox(
-      height: 16,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          for (var i = start; i < bars.length; i++)
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 90),
-              width: 2.6,
-              height: (3.0 + bars[i] * 12.0).clamp(3.0, 15.0),
-              margin: const EdgeInsets.symmetric(horizontal: 1.0),
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.45 + bars[i] * 0.55),
-                borderRadius: AtlasRadii.pillBorder,
-              ),
-            ),
-        ],
-      ),
+    return ValueListenableBuilder<List<double>>(
+      valueListenable: _ctrl.waveformNotifier,
+      builder: (_, bars, _) {
+        final start = bars.length > 9 ? bars.length - 9 : 0;
+        return SizedBox(
+          height: 16,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              for (var i = start; i < bars.length; i++)
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 90),
+                  width: 2.6,
+                  height: (3.0 + bars[i] * 12.0).clamp(3.0, 15.0),
+                  margin: const EdgeInsets.symmetric(horizontal: 1.0),
+                  decoration: BoxDecoration(
+                    color: color.withValues(alpha: 0.45 + bars[i] * 0.55),
+                    borderRadius: AtlasRadii.pillBorder,
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -1164,9 +1168,6 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
   Widget _buildHeroMicFab({required Color red, required bool hasRedNote}) {
     final listening = _ctrl.isListening;
     final evaluating = _ctrl.isEvaluating;
-    final haloScale = listening
-        ? (1.0 + (_ctrl.micLevel * 0.26).clamp(0.06, 0.26))
-        : (evaluating ? 1.08 : 1.0);
 
     final circleColor = listening
         ? red
@@ -1188,14 +1189,22 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
           child: Stack(
             alignment: Alignment.center,
             children: [
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 160),
-                width: 64 * haloScale,
-                height: 64 * haloScale,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: ringColor,
-                ),
+              ValueListenableBuilder<double>(
+                valueListenable: _ctrl.micLevelNotifier,
+                builder: (_, level, _) {
+                  final haloScale = listening
+                      ? (1.0 + (level * 0.26).clamp(0.06, 0.26))
+                      : (evaluating ? 1.08 : 1.0);
+                  return AnimatedContainer(
+                    duration: const Duration(milliseconds: 140),
+                    width: 64 * haloScale,
+                    height: 64 * haloScale,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: ringColor,
+                    ),
+                  );
+                },
               ),
               AnimatedContainer(
                 duration: const Duration(milliseconds: 180),

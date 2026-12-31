@@ -119,10 +119,7 @@ class ReciteAyahStage extends StatelessWidget {
             child: SingleChildScrollView(
               controller: scrollController,
               padding: const EdgeInsets.symmetric(vertical: 8),
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 140),
-                switchInCurve: Curves.easeOutCubic,
-                switchOutCurve: Curves.easeInCubic,
+              child: RepaintBoundary(
                 child: KeyedSubtree(
                   key: ValueKey('recite-mushaf-${activeVerse.verseNumber}'),
                   child: Column(
