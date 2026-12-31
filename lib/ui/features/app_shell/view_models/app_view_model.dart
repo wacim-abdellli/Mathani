@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -139,6 +140,7 @@ class AppViewModel extends ChangeNotifier {
   final List<QuizResult> quizResults = [];
   final Set<int> favoriteReciters = {};
   final Map<String, int> reciteResumeVerses = {};
+  final List<ReciteMistakeRecord> reciteMistakeBank = [];
   String reciteCanvasStyleName = 'mushafFlow';
   double reciteFontScale = 1.0;
   bool reciteLongAyahCheckpoints = true;
@@ -389,6 +391,18 @@ class AppViewModel extends ChangeNotifier {
       }
       if (savedSettings.containsKey('recite_long_ayah_checkpoints')) {
         reciteLongAyahCheckpoints = savedSettings['recite_long_ayah_checkpoints'] == 'true';
+      }
+      reciteMistakeBank.clear();
+      final rawBank = savedSettings['recite_mistake_bank_v1'];
+      if (rawBank != null && rawBank.isNotEmpty) {
+        try {
+          final list = jsonDecode(rawBank) as List<dynamic>;
+          for (final item in list) {
+            if (item is Map<String, dynamic>) {
+              reciteMistakeBank.add(ReciteMistakeRecord.fromJson(item));
+            }
+          }
+        } catch (_) {}
       }
       _welcomeNotifShown = savedSettings['welcomeNotificationShown'] == 'true';
       reciteResumeVerses.clear();
@@ -2014,6 +2028,76 @@ class AppViewModel extends ChangeNotifier {
     }
   }
 
+  /// Verse numbers in [surahNumber] that have unresolved Tasmee'a mistakes.
+  Set<int> mistakeVersesInSurah(int surahNumber) => {
+        for (final r in reciteMistakeBank)
+          if (r.surahNumber == surahNumber) r.verseNumber,
+      };
+
+  /// Total distinct `(surah, ayah)` pairs currently in the Mistake Bank.
+  int get totalUnresolvedMistakeAyahs => {
+        for (final r in reciteMistakeBank) '${r.surahNumber}:${r.verseNumber}',
+      }.length;
+
+  /// Distinct Surah numbers present in the Mistake Bank, most recent first.
+  List<int> get mistakeSurahNumbers {
+    final seen = <int>{};
+    final out = <int>[];
+    for (final r in reciteMistakeBank) {
+      if (seen.add(r.surahNumber)) out.add(r.surahNumber);
+    }
+    return out;
+  }
+
+  void _persistMistakeBank() {
+    if (reciteMistakeBank.length > 120) {
+      reciteMistakeBank.removeRange(120, reciteMistakeBank.length);
+    }
+    _persistSetting(
+      'recite_mistake_bank_v1',
+      jsonEncode([for (final r in reciteMistakeBank) r.toJson()]),
+    );
+  }
+
+  void recordReciteMistake(ReciteMistakeRecord record) {
+    final idx = reciteMistakeBank.indexWhere((r) => r.key == record.key);
+    if (idx >= 0) {
+      final prev = reciteMistakeBank.removeAt(idx);
+      reciteMistakeBank.insert(
+        0,
+        prev.copyWith(
+          siteClass: record.siteClass,
+          expectedWord: record.expectedWord ?? prev.expectedWord,
+          missCount: prev.missCount + 1,
+          cleanStreak: 0,
+          lastMissedAt: record.lastMissedAt,
+        ),
+      );
+    } else {
+      reciteMistakeBank.insert(0, record);
+    }
+    _persistMistakeBank();
+  }
+
+  void resolveReciteMistake(
+    int surahNumber,
+    int verseNumber, {
+    bool immediate = false,
+  }) {
+    var changed = false;
+    for (var i = reciteMistakeBank.length - 1; i >= 0; i--) {
+      final r = reciteMistakeBank[i];
+      if (r.surahNumber != surahNumber || r.verseNumber != verseNumber) continue;
+      changed = true;
+      if (immediate || r.cleanStreak + 1 >= 2) {
+        reciteMistakeBank.removeAt(i);
+      } else {
+        reciteMistakeBank[i] = r.copyWith(cleanStreak: r.cleanStreak + 1);
+      }
+    }
+    if (changed) _persistMistakeBank();
+  }
+
   Future<void> resetAllProgress() async {
     await _storageService.clearAllLearnerData();
     progress.clear();
@@ -2022,6 +2106,8 @@ class AppViewModel extends ChangeNotifier {
     bookmarks.clear();
     quizResults.clear();
     reciteResumeVerses.clear();
+    reciteMistakeBank.clear();
+    _persistSetting('recite_mistake_bank_v1', '');
     dailyActivityLog = const DailyActivityLog();
     _persistSetting('daily_activity_log', dailyActivityLog.toJson());
     peekCount = 0;

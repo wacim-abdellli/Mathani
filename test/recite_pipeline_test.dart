@@ -948,4 +948,29 @@ void main() {
       expect(monitor.status, AudioHealthStatus.noisy);
     });
   });
+
+  group('Phase 3 — Mistake Bank model & serialization', () {
+    test('ReciteMistakeRecord JSON round-trip preserves fields and key', () {
+      final now = DateTime.utc(2026, 12, 31, 20, 0, 0);
+      final rec = ReciteMistakeRecord(
+        surahNumber: 2,
+        verseNumber: 255,
+        displayWordIndex: 7,
+        siteClass: 'cons_sub',
+        expectedWord: 'ٱلْقَيُّومُ',
+        missCount: 3,
+        cleanStreak: 1,
+        lastMissedAt: now,
+      );
+      final decoded = ReciteMistakeRecord.fromJson(rec.toJson());
+      expect(decoded.key, '2:255:7');
+      expect(decoded.surahNumber, 2);
+      expect(decoded.verseNumber, 255);
+      expect(decoded.displayWordIndex, 7);
+      expect(decoded.siteClass, 'cons_sub');
+      expect(decoded.expectedWord, 'ٱلْقَيُّومُ');
+      expect(decoded.missCount, 3);
+      expect(decoded.cleanStreak, 1);
+    });
+  });
 }

@@ -191,6 +191,14 @@ class _WordInspectorBody extends StatelessWidget {
               const SizedBox(height: 10),
               _CitationCard(ruleId: flag!.ruleId!, p: p),
             ],
+            if (ctrl.isHafs) ...[
+              const SizedBox(height: 10),
+              _MutashabihatSlipCard(
+                ctrl: ctrl,
+                verseNumber: verse.verseNumber,
+                p: p,
+              ),
+            ],
             if (res != null && res.heardArabic.isNotEmpty) ...[
               const SizedBox(height: 10),
               Container(
@@ -499,6 +507,84 @@ class _CitationCard extends StatelessWidget {
                   maxLines: 3,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 11.2, color: p.textPrimary, height: 1.45),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Offline Hafs Mutashabihat alert shown when the current verse shares similar
+/// wording with other Quranic verses (helps permanently fix verse-slip errors).
+class _MutashabihatSlipCard extends StatelessWidget {
+  const _MutashabihatSlipCard({
+    required this.ctrl,
+    required this.verseNumber,
+    required this.p,
+  });
+
+  final ReciteController ctrl;
+  final int verseNumber;
+  final AtlasPalette p;
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<({int surah, int ayah, String surahNameAr, String textUthmani})>>(
+      future: ctrl.mutashabihatForVerse(verseNumber),
+      builder: (context, snap) {
+        final items = snap.data;
+        if (items == null || items.isEmpty) return const SizedBox.shrink();
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: p.brandAccent.withValues(alpha: p.isDark ? 0.12 : 0.07),
+            borderRadius: AtlasRadii.mdBorder,
+            border: Border.all(color: p.brandAccent.withValues(alpha: 0.42)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.compare_arrows_rounded, size: 15.5, color: p.brandAccent),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'تنبيه متشابهات — آيات مشابهة قد تلتبس بك',
+                      style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w800, color: p.brandAccent),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              for (final item in items) ...[
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        '${item.surahNameAr} • الآية ${formatNum(item.ayah)}',
+                        style: TextStyle(fontSize: 10.6, fontWeight: FontWeight.w800, color: p.textSecondary),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        item.textUthmani,
+                        textDirection: TextDirection.rtl,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: QuranRiwaya.hafs.fontFamily,
+                          fontSize: 16.5,
+                          height: 1.55,
+                          color: p.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ],

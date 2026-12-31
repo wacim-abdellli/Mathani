@@ -11,6 +11,7 @@ import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:path_provider/path_provider.dart';
 import 'package:quranlab_tajweedformer/quranlab_tajweedformer.dart';
 
+import '../../../data/services/mutashabihat_service.dart';
 import '../../../data/services/tajweed_former_service.dart';
 import '../../../domain/models/quran_models.dart';
 import '../../../domain/use_cases/fsrs_and_recall.dart';
@@ -536,6 +537,7 @@ class ReciteController extends ChangeNotifier {
       await _rebuildPlaceFollower();
       _restoreResumePoint();
       unawaited(_tf.warmUpEngineWorker());
+      unawaited(MutashabihatService.instance.ensureLoaded());
       unawaited(_loadTajweedGuideForActive());
       _stage = ReciteStage.ready;
       _safeNotify();
@@ -788,6 +790,78 @@ class ReciteController extends ChangeNotifier {
     _resetStateFields();
     await _rebuildPlaceFollower();
     _safeNotify();
+  }
+
+  /// Launches a focused Tasmee'a session covering saved Mistake Bank ayahs
+  /// in the active Surah.
+  Future<void> practiceSavedMistakes() async {
+    final saved = vm.mistakeVersesInSurah(_currentSpec.surahNumber).toList()..sort();
+    if (saved.isEmpty) return;
+    await stopAllListening();
+    _scopeKind = ReciteScopeKind.retryNoted;
+    _retryNotedVerses = saved;
+    _resetStateFields();
+    await _rebuildPlaceFollower();
+    _safeNotify();
+  }
+
+  /// Looks up verified offline Hafs Mutashabihat verses similar to
+  /// `[verseNumber]` (returns empty on Warsh/Qalun — zero silent fallback).
+  Future<List<({int surah, int ayah, String surahNameAr, String textUthmani})>>
+      mutashabihatForVerse(int verseNumber) async {
+    if (!isHafs) return const [];
+    await MutashabihatService.instance.ensureLoaded();
+    final matches = MutashabihatService.instance.matchesFor(
+      surahNumber: _currentSpec.surahNumber,
+      verseNumber: verseNumber,
+      isHafs: true,
+    );
+    if (matches.isEmpty) return const [];
+    final out = <({int surah, int ayah, String surahNameAr, String textUthmani})>[];
+    for (final m in matches.take(3)) {
+      final verses = m.surah == _currentSpec.surahNumber
+          ? _allVerses
+          : await vm.loadCanonicalSurahForRiwayaReadOnly(m.surah, QuranRiwaya.hafs);
+      CanonicalVerse? matchVerse;
+      for (final v in verses) {
+        if (v.verseNumber == m.ayah) {
+          matchVerse = v;
+          break;
+        }
+      }
+      if (matchVerse == null) continue;
+      final nameMatch = vm.surahCatalog.where((s) => s.surahNumber == m.surah);
+      final surahName = nameMatch.isNotEmpty ? nameMatch.first.nameAr : 'سورة ${formatNum(m.surah)}';
+      out.add((
+        surah: m.surah,
+        ayah: m.ayah,
+        surahNameAr: surahName,
+        textUthmani: matchVerse.textUthmani,
+      ));
+    }
+    return out;
+  }
+
+  void _syncMistakeBankForResult(CanonicalVerse verse, AyahTakeResult res) {
+    if (!canJudge) return;
+    if (res.isActiveNote) {
+      final disp = displayWordsFor(verse);
+      for (final f in res.flags) {
+        final expected = (f.displayWordIndex >= 0 && f.displayWordIndex < disp.length)
+            ? disp[f.displayWordIndex]
+            : f.expectedArabic;
+        vm.recordReciteMistake(ReciteMistakeRecord(
+          surahNumber: _currentSpec.surahNumber,
+          verseNumber: verse.verseNumber,
+          displayWordIndex: f.displayWordIndex,
+          siteClass: f.siteClass,
+          expectedWord: expected,
+          lastMissedAt: DateTime.now(),
+        ));
+      }
+    } else if (res.state == AyahState.passed) {
+      vm.resolveReciteMistake(_currentSpec.surahNumber, verse.verseNumber);
+    }
   }
 
   Future<void> switchSurah(SurahCatalogEntry entry) async {
@@ -1092,6 +1166,7 @@ class ReciteController extends ChangeNotifier {
     if (res == null) return;
     HapticFeedback.selectionClick();
     _resultsByVerse[verseNumber] = res.copyWith(dismissed: true);
+    vm.resolveReciteMistake(_currentSpec.surahNumber, verseNumber, immediate: true);
     if (activeVerse?.verseNumber == verseNumber && _pausedOnNote) {
       _pausedOnNote = false;
       final list = activeVerses;
@@ -2360,6 +2435,7 @@ class ReciteController extends ChangeNotifier {
           }
         }
         _resultsByVerse[verse.verseNumber] = takeResult;
+        _syncMistakeBankForResult(verse, takeResult);
         _liveSettledRevealCount = _passedPrefixDisplayCount;
         _liveCursorDisplayIdx = ayahResumeDisplayWord;
         _pausedOnNote = true;
@@ -2394,6 +2470,7 @@ class ReciteController extends ChangeNotifier {
       }
 
       _resultsByVerse[verse.verseNumber] = takeResult;
+      _syncMistakeBankForResult(verse, takeResult);
       _resumedFromSaved = false;
       _liveSettledRevealCount = 0;
       _liveCursorDisplayIdx = 0;
@@ -2485,6 +2562,7 @@ class ReciteController extends ChangeNotifier {
       if (_disposed) return;
       if (_resultsByVerse[verse.verseNumber]?.state != AyahState.checking) return;
       _resultsByVerse[verse.verseNumber] = res;
+      _syncMistakeBankForResult(verse, res);
       if (isSessionFinished) {
         unawaited(_persistCompletionIfNeeded());
       }

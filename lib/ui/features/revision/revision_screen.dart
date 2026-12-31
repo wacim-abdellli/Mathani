@@ -114,6 +114,38 @@ class RevisionScreen extends StatelessWidget {
 
         // OS-Level Phone Reminder Card (fires even when app is closed!)
         _buildReminderCard(context),
+        if (vm.totalUnresolvedMistakeAyahs > 0) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: p.brandAccent.withValues(alpha: p.isDark ? 0.14 : 0.08),
+              borderRadius: AtlasRadii.lgBorder,
+              border: Border.all(color: p.brandAccent.withValues(alpha: 0.45)),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.history_edu_rounded, color: p.brandAccent, size: 22),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'سجل أخطاء التسميع (${formatNum(vm.totalUnresolvedMistakeAyahs)})',
+                        style: AtlasTypography.body(p.textPrimary, size: 13.5, weight: FontWeight.w800),
+                      ),
+                      Text(
+                        'افتح السورة واختر «مواضع أخطائي السابقة» من شاشة التسميع.',
+                        style: AtlasTypography.caption(p.textSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 14),
 
         // 7-day calendar forecast ribbon with REAL dates

@@ -909,3 +909,69 @@ class BookmarkEntry {
   final ThematicColorKey colorKey;
   final DateTime createdAt;
 }
+
+/// Persistent Tasmee'a mistake bank record stored locally under `app_settings`
+/// (`recite_mistake_bank_v1`) so learners can practice weak ayahs anytime.
+class ReciteMistakeRecord {
+  const ReciteMistakeRecord({
+    required this.surahNumber,
+    required this.verseNumber,
+    required this.displayWordIndex,
+    required this.siteClass,
+    this.expectedWord,
+    this.missCount = 1,
+    this.cleanStreak = 0,
+    required this.lastMissedAt,
+  });
+
+  final int surahNumber;
+  final int verseNumber;
+  final int displayWordIndex;
+  final String siteClass;
+  final String? expectedWord;
+  final int missCount;
+  final int cleanStreak;
+  final DateTime lastMissedAt;
+
+  String get key => '$surahNumber:$verseNumber:$displayWordIndex';
+
+  ReciteMistakeRecord copyWith({
+    String? siteClass,
+    String? expectedWord,
+    int? missCount,
+    int? cleanStreak,
+    DateTime? lastMissedAt,
+  }) =>
+      ReciteMistakeRecord(
+        surahNumber: surahNumber,
+        verseNumber: verseNumber,
+        displayWordIndex: displayWordIndex,
+        siteClass: siteClass ?? this.siteClass,
+        expectedWord: expectedWord ?? this.expectedWord,
+        missCount: missCount ?? this.missCount,
+        cleanStreak: cleanStreak ?? this.cleanStreak,
+        lastMissedAt: lastMissedAt ?? this.lastMissedAt,
+      );
+
+  Map<String, dynamic> toJson() => {
+        's': surahNumber,
+        'v': verseNumber,
+        'w': displayWordIndex,
+        'c': siteClass,
+        if (expectedWord != null) 'e': expectedWord,
+        'm': missCount,
+        'k': cleanStreak,
+        't': lastMissedAt.toUtc().toIso8601String(),
+      };
+
+  factory ReciteMistakeRecord.fromJson(Map<String, dynamic> j) => ReciteMistakeRecord(
+        surahNumber: (j['s'] as num).toInt(),
+        verseNumber: (j['v'] as num).toInt(),
+        displayWordIndex: (j['w'] as num).toInt(),
+        siteClass: (j['c'] as String?) ?? 'word',
+        expectedWord: j['e'] as String?,
+        missCount: (j['m'] as num?)?.toInt() ?? 1,
+        cleanStreak: (j['k'] as num?)?.toInt() ?? 0,
+        lastMissedAt: DateTime.tryParse((j['t'] as String?) ?? '')?.toLocal() ?? DateTime.now(),
+      );
+}

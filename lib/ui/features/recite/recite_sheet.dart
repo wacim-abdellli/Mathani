@@ -557,6 +557,7 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                       ctrl: _ctrl,
                       palette: p,
                       scrollController: _scrollCtrl,
+                      pastMistakeVerses: widget.vm.mistakeVersesInSurah(_ctrl.currentSpec.surahNumber),
                       onInspectFlag: (v, f) => showReciteWordInspector(
                         context: context,
                         ctrl: _ctrl,
@@ -1685,6 +1686,18 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                         controller: sc,
                         padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),
                         children: [
+                          if (widget.vm.mistakeVersesInSurah(_ctrl.currentSpec.surahNumber).isNotEmpty)
+                            _scopeCard(
+                              badge: '!',
+                              title: 'مواضع أخطائي السابقة',
+                              subtitle:
+                                  '${formatNum(widget.vm.mistakeVersesInSurah(_ctrl.currentSpec.surahNumber).length)} آية للمراجعة المركّزة',
+                              selected: _ctrl.scopeKind == ReciteScopeKind.retryNoted,
+                              onTap: () {
+                                Navigator.pop(ctx);
+                                unawaited(_ctrl.practiceSavedMistakes());
+                              },
+                            ),
                           _scopeCard(
                             badge: 'كل',
                             title: 'السورة كاملة — ${_ctrl.currentSpec.nameAr}',
