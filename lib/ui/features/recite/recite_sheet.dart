@@ -10,6 +10,7 @@ import '../../core/design_system/atlas_tokens.dart';
 import '../../core/design_system/atlas_typography.dart';
 import '../../core/theme.dart';
 import '../../core/widgets/immersive_quran_player.dart';
+import '../../core/widgets/mushaf_surah_ornament.dart';
 import '../app_shell/view_models/app_view_model.dart';
 import 'recite_ayah_stage.dart';
 import 'recite_controller.dart';
@@ -217,8 +218,13 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.menu_book_rounded, size: 14, color: p.brandAccent),
-                        const SizedBox(width: 5),
+                        MushafMiniQuranIcon(
+                          size: 19,
+                          primaryColor: p.brandPrimary,
+                          accentColor: p.brandAccent,
+                          pageColor: p.bgSurface,
+                        ),
+                        const SizedBox(width: 6),
                         Flexible(
                           child: Text(
                             _ctrl.currentSpec.nameAr,

@@ -5,6 +5,7 @@ import '../../../domain/use_cases/fsrs_and_recall.dart';
 import '../../core/design_system/atlas_tokens.dart';
 import '../../core/theme.dart';
 import '../../core/widgets/ayah_rosette.dart';
+import '../../core/widgets/mushaf_surah_ornament.dart';
 import 'recite_ayah_stage.dart' show TajweedColors;
 import 'recite_controller.dart';
 import 'recite_models.dart';
@@ -210,32 +211,11 @@ class _ReciteMushafStageState extends State<ReciteMushafStage> {
       padding: const EdgeInsets.only(bottom: 14),
       child: Column(
         children: [
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 14),
-            decoration: BoxDecoration(
-              color: p.brandAccent.withValues(alpha: p.isDark ? 0.14 : 0.10),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: p.brandAccent.withValues(alpha: 0.50), width: 1.2),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.auto_awesome_rounded, size: 14, color: p.brandAccent),
-                const SizedBox(width: 8),
-                Text(
-                  ctrl.currentSpec.nameAr,
-                  style: TextStyle(
-                    fontFamily: ctrl.effectiveRiwaya.fontFamily,
-                    fontSize: 22 * ctrl.mushafFontScale,
-                    height: 1.2,
-                    color: p.textPrimary,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Icon(Icons.auto_awesome_rounded, size: 14, color: p.brandAccent),
-              ],
-            ),
+          MushafSurahHeaderCartouche(
+            surahNameAr: ctrl.currentSpec.nameAr,
+            fontFamily: ctrl.effectiveRiwaya.fontFamily,
+            fontScale: ctrl.mushafFontScale,
+            palette: p,
           ),
           if (showBasmalah) ...[
             const SizedBox(height: 10),
