@@ -9,7 +9,7 @@ import 'package:record/record.dart';
 
 import '../../domain/use_cases/tajweed_feedback_engine.dart';
 import '../../domain/use_cases/tajweed_multihead_audit.dart';
-import '../../domain/use_cases/tajweed_place_follower.dart';
+import '../../domain/use_cases/tajweed_phoneme_formatter.dart';
 
 /// Singleton service wrapping Quran Lab's `quranlab_tajweedformer` SDK 4.2.2
 /// (`TajweedFormer V4`) for continuous streaming, on-device Quranic recitation.
@@ -449,6 +449,7 @@ class TajweedFormerService {
     bool computeWordReadout = true,
     int startWordIdx = 0,
     int? endWordIdx,
+    Set<int> internalPauseAfterWords = const {},
   }) async {
     final m = _model;
     final cal = m?.calibration;
@@ -583,6 +584,7 @@ class TajweedFormerService {
           computeMadd: effectiveComputeMadd,
           computeAttrs: computeAttrs,
           computeWordReadout: computeWordReadout,
+          isSubSpan: !isFullAyah,
         );
       } catch (e) {
         debugPrint('Warm engine worker fallback: $e');
@@ -599,6 +601,7 @@ class TajweedFormerService {
           computeMadd: effectiveComputeMadd,
           computeAttrs: computeAttrs,
           computeWordReadout: computeWordReadout,
+          isSubSpan: !isFullAyah,
         );
         return Isolate.run(() => _runEngineEvalStatic(req));
       }
@@ -624,92 +627,160 @@ class TajweedFormerService {
       for (final w in r.words) {
         if (w.flagged[wordPreset] == true) count++;
       }
+      final auditFlags = r.multiHeadAudit?.flags;
+      if (auditFlags != null) {
+        count += auditFlags.length;
+      }
       return count;
     }
 
+    EngineInput buildVariantInput(List<List<int>> wordUnitsList) {
+      final altUnits = <int>[];
+      final altWordIndices = <int>[];
+      final altLengthening = <EngineLengtheningEntry>[];
+      final altGeminate = <int>[];
+      var altCursor = 0;
+      for (var wi = 0; wi < rawWords.length; wi++) {
+        if (wi > 0) {
+          altUnits.add(TajweedFeedbackEngine.wordBarId);
+          altWordIndices.add(lo + wi - 1);
+        }
+        final wU = wordUnitsList[wi];
+        final gW = lo + wi;
+        for (final u in wU) {
+          altUnits.add(u);
+          altWordIndices.add(gW);
+        }
+        if (_listsEqual(wU, rawWords[wi].units)) {
+          for (var k = 0; k < rawWords[wi].units.length; k++) {
+            if (k < rawWords[wi].flags.length && rawWords[wi].flags[k].geminate) {
+              altGeminate.add(altCursor + k);
+            }
+          }
+          for (final md in rawWords[wi].madd) {
+            if (!md.maddLetter) continue;
+            final cls = switch (md.maddClass) {
+              TajweedMaddClass.lazim => 'lazim',
+              TajweedMaddClass.muttasil => 'muttasil',
+              TajweedMaddClass.free => 'free',
+              _ => 'fixed2',
+            };
+            altLengthening.add(EngineLengtheningEntry(
+              unit: altCursor + md.unit,
+              maddClass: cls,
+              scoring: md.accepted.isNotEmpty ? md.accepted : md.allowed,
+            ));
+          }
+        }
+        altCursor += wU.length;
+      }
+      return EngineInput(
+        units: altUnits,
+        words: altWordIndices,
+        lengthening: altLengthening,
+        geminate: altGeminate,
+      );
+    }
+
     final initialFlagged = countFlagged(primaryResult);
-    if (initialFlagged > 0 && primaryResult.multiHeadAudit?.flags.any((f) => f.kind == MultiHeadFlagKind.wrongAyah) != true) {
+    if (initialFlagged > 0 &&
+        primaryResult.multiHeadAudit?.flags.any((f) => f.kind == MultiHeadFlagKind.wrongAyah) != true) {
       final flaggedGlobalWords = <int>{
         for (final s in primaryResult.sites)
           if (s.flagged[preset]?.siteClass != null) s.wordIndex,
         for (final w in primaryResult.words)
           if (w.flagged[wordPreset] == true) w.wordIndex,
+        for (final mf in primaryResult.multiHeadAudit?.flags ?? const <MultiHeadFlag>[])
+          mf.wordIndex,
       };
-      var checkedVariants = 0;
-      for (final gWord in flaggedGlobalWords) {
-        if (checkedVariants >= 4) break;
-        final localIdx = gWord - lo;
-        if (localIdx < 0 || localIdx >= rawWords.length) continue;
-        final rw = rawWords[localIdx];
-        final currentUnits = activeWordUnits[localIdx];
-        final seenKeys = <String>{currentUnits.join(',')};
-        for (final form in rw.forms) {
-          if (checkedVariants >= 4) break;
-          if (form.units.isEmpty) continue;
-          final key = form.units.join(',');
-          if (!seenKeys.add(key)) continue;
-          checkedVariants++;
+      var totalChecked = 0;
+      const maxTotalVariants = 16;
+      const maxPerWordVariants = 4;
 
-          final altWordUnits = List<List<int>>.from(activeWordUnits)..[localIdx] = form.units;
-          final altUnits = <int>[];
-          final altWordIndices = <int>[];
-          final altLengthening = <EngineLengtheningEntry>[];
-          final altGeminate = <int>[];
-          var altCursor = 0;
-          for (var wi = 0; wi < rawWords.length; wi++) {
-            if (wi > 0) {
-              altUnits.add(TajweedFeedbackEngine.wordBarId);
-              altWordIndices.add(lo + wi - 1);
-            }
-            final wU = altWordUnits[wi];
-            final gW = lo + wi;
-            for (final u in wU) {
-              altUnits.add(u);
-              altWordIndices.add(gW);
-            }
-            if (_listsEqual(wU, rawWords[wi].units)) {
-              for (var k = 0; k < rawWords[wi].units.length; k++) {
-                if (k < rawWords[wi].flags.length && rawWords[wi].flags[k].geminate) {
-                  altGeminate.add(altCursor + k);
-                }
-              }
-              for (final md in rawWords[wi].madd) {
-                if (!md.maddLetter) continue;
-                final cls = switch (md.maddClass) {
-                  TajweedMaddClass.lazim => 'lazim',
-                  TajweedMaddClass.muttasil => 'muttasil',
-                  TajweedMaddClass.free => 'free',
-                  _ => 'fixed2',
-                };
-                altLengthening.add(EngineLengtheningEntry(
-                  unit: altCursor + md.unit,
-                  maddClass: cls,
-                  scoring: md.accepted.isNotEmpty ? md.accepted : md.allowed,
-                ));
-              }
-            }
-            altCursor += wU.length;
-          }
-
-          final altResult = await runEval(EngineInput(
-            units: altUnits,
-            words: altWordIndices,
-            lengthening: altLengthening,
-            geminate: altGeminate,
-          ));
-          final altFlagged = countFlagged(altResult);
-          if (altFlagged < countFlagged(primaryResult)) {
-            debugPrint(
-              '[TASMEE] legal-wajh $surah:$ayah word=$gWord accepted '
-              '(${form.start.name}/${form.end.name}/${form.mode.name}): '
-              'flags ${countFlagged(primaryResult)} -> $altFlagged',
-            );
-            activeWordUnits[localIdx] = form.units;
-            primaryResult = altResult;
-            if (altFlagged == 0) break;
-          }
+      // Paired internal breath check: if BOTH k and k+1 around a detected
+      // breath pause are flagged, test (waqf on k, ibtida on k+1) together.
+      for (final pauseWord in internalPauseAfterWords) {
+        if (totalChecked >= maxTotalVariants) break;
+        final nextWord = pauseWord + 1;
+        if (!flaggedGlobalWords.contains(pauseWord) || !flaggedGlobalWords.contains(nextWord)) {
+          continue;
         }
-        if (countFlagged(primaryResult) == 0) break;
+        final lIdxA = pauseWord - lo;
+        final lIdxB = nextWord - lo;
+        if (lIdxA < 0 || lIdxB < 0 || lIdxB >= rawWords.length) continue;
+        final waqfForm = rawWords[lIdxA].forms.where(
+              (f) => f.end == TajweedFormEnd.waqf && f.units.isNotEmpty && !f.crossAyah,
+            );
+        final ibtidaForm = rawWords[lIdxB].forms.where(
+              (f) => f.start == TajweedFormStart.ibtida && f.units.isNotEmpty && !f.crossAyah,
+            );
+        if (waqfForm.isEmpty || ibtidaForm.isEmpty) continue;
+        final altWordUnits = List<List<int>>.from(activeWordUnits)
+          ..[lIdxA] = waqfForm.first.units
+          ..[lIdxB] = ibtidaForm.first.units;
+        totalChecked++;
+        final altResult = await runEval(buildVariantInput(altWordUnits));
+        final altFlagged = countFlagged(altResult);
+        if (altFlagged < countFlagged(primaryResult)) {
+          debugPrint(
+            '[TASMEE] legal-wajh paired breath $surah:$ayah words=$pauseWord+$nextWord '
+            'flags ${countFlagged(primaryResult)} -> $altFlagged',
+          );
+          activeWordUnits[lIdxA] = waqfForm.first.units;
+          activeWordUnits[lIdxB] = ibtidaForm.first.units;
+          primaryResult = altResult;
+          if (altFlagged == 0) break;
+        }
+      }
+
+      if (countFlagged(primaryResult) > 0) {
+        for (final gWord in flaggedGlobalWords) {
+          if (totalChecked >= maxTotalVariants) break;
+          final localIdx = gWord - lo;
+          if (localIdx < 0 || localIdx >= rawWords.length) continue;
+          final rw = rawWords[localIdx];
+          final currentUnits = activeWordUnits[localIdx];
+          final seenKeys = <String>{currentUnits.join(',')};
+
+          // Prioritize waqf after an internal pause and ibtida right after one.
+          final preferWaqf = internalPauseAfterWords.contains(gWord);
+          final preferIbtida = internalPauseAfterWords.contains(gWord - 1);
+          final orderedForms = rw.forms.where((f) => f.units.isNotEmpty).toList()
+            ..sort((a, b) {
+              int score(TajweedReferenceForm f) {
+                var s = 0;
+                if (preferWaqf && f.end == TajweedFormEnd.waqf) s += 2;
+                if (preferIbtida && f.start == TajweedFormStart.ibtida) s += 2;
+                if (!f.crossAyah) s += 1;
+                return s;
+              }
+              return score(b).compareTo(score(a));
+            });
+
+          var perWordChecked = 0;
+          for (final form in orderedForms) {
+            if (totalChecked >= maxTotalVariants || perWordChecked >= maxPerWordVariants) break;
+            final key = form.units.join(',');
+            if (!seenKeys.add(key)) continue;
+            totalChecked++;
+            perWordChecked++;
+
+            final altWordUnits = List<List<int>>.from(activeWordUnits)..[localIdx] = form.units;
+            final altResult = await runEval(buildVariantInput(altWordUnits));
+            final altFlagged = countFlagged(altResult);
+            if (altFlagged < countFlagged(primaryResult)) {
+              debugPrint(
+                '[TASMEE] legal-wajh $surah:$ayah word=$gWord accepted '
+                '(${form.start.name}/${form.end.name}/${form.mode.name}): '
+                'flags ${countFlagged(primaryResult)} -> $altFlagged',
+              );
+              activeWordUnits[localIdx] = form.units;
+              primaryResult = altResult;
+              if (altFlagged == 0) break;
+            }
+          }
+          if (countFlagged(primaryResult) == 0) break;
+        }
       }
     }
 
@@ -1064,6 +1135,181 @@ class PcmTakeBuffer {
   }
 }
 
+/// Real-time acoustic health states surfaced calmly to the learner during
+/// Tasmee'a so poor microphone placement or background noise is clearly flagged.
+enum AudioHealthStatus { good, tooFar, noisy, clipping }
+
+/// Pure-Dart audio environment monitor tracking ambient noise floor, speech
+/// volume (too far vs clear), clipping spikes, and `<foreign>` token ratio with
+/// hysteresis so warnings never flicker.
+class AudioEnvironmentMonitor {
+  AudioEnvironmentMonitor({
+    this.sampleRate = TajweedFormerService.pcmSampleRate,
+  });
+
+  final int sampleRate;
+
+  AudioHealthStatus _status = AudioHealthStatus.good;
+  double _noiseFloorLevel = 0.012;
+  double _smoothedSpeechLevel = 0.0;
+  bool _hasSpeechLevel = false;
+
+  int _tooFarMs = 0;
+  int _noisyMs = 0;
+  int _clippingMs = 0;
+  int _goodMs = 0;
+  int _highForeignMs = 0;
+  double _lastForeignRatio = 0.0;
+
+  AudioHealthStatus get status => _status;
+  double get noiseFloorLevel => _noiseFloorLevel;
+  double get smoothedSpeechLevel => _smoothedSpeechLevel;
+  double get lastForeignRatio => _lastForeignRatio;
+
+  /// Dynamic onset gate threshold lifting automatically in noisy rooms while
+  /// staying sensitive (`0.032`) in quiet rooms.
+  double get adaptiveOnsetThreshold =>
+      math.max(0.032, _noiseFloorLevel * 1.9).clamp(0.032, 0.16);
+
+  String? get noticeAr => switch (_status) {
+        AudioHealthStatus.good => null,
+        AudioHealthStatus.tooFar => 'صوتك بعيد عن الميكروفون — قرّب الهاتف قليلًا لدقّة أعلى',
+        AudioHealthStatus.noisy => 'يوجد ضجيج حولك — انتقل لمكان أهدأ لدقّة أفضل',
+        AudioHealthStatus.clipping => 'الصوت مرتفع جدًا — أبعد الهاتف قليلًا عن فمك',
+      };
+
+  void reset() {
+    _status = AudioHealthStatus.good;
+    _noiseFloorLevel = 0.012;
+    _smoothedSpeechLevel = 0.0;
+    _hasSpeechLevel = false;
+    _tooFarMs = 0;
+    _noisyMs = 0;
+    _clippingMs = 0;
+    _goodMs = 0;
+    _highForeignMs = 0;
+    _lastForeignRatio = 0.0;
+  }
+
+  /// Evaluates one raw PCM16 chunk. Pass [isSpeech] from the active VAD or gate.
+  void ingestPcm(
+    Int16List samples, {
+    required bool isSpeech,
+    double? levelOverride,
+    double? clippingFractionOverride,
+    int weakSubThresholdMs = 0,
+  }) {
+    if (samples.isEmpty) return;
+    final chunkMs = math.max(1, (samples.length * 1000) ~/ sampleRate);
+    final level = levelOverride ?? ContinuousPcmMic.computeNormalizedLevel(samples);
+
+    double clipFrac;
+    if (clippingFractionOverride != null) {
+      clipFrac = clippingFractionOverride;
+    } else {
+      var clipped = 0;
+      for (var i = 0; i < samples.length; i++) {
+        if (samples[i].abs() >= 32400) clipped++;
+      }
+      clipFrac = clipped / samples.length;
+    }
+
+    if (!isSpeech) {
+      // Smoothly adapt ambient noise floor while user is silent.
+      final alpha = level > _noiseFloorLevel ? 0.08 : 0.18;
+      _noiseFloorLevel = (_noiseFloorLevel * (1.0 - alpha) + level * alpha).clamp(0.0, 1.0);
+    } else {
+      _smoothedSpeechLevel = _hasSpeechLevel
+          ? (_smoothedSpeechLevel * 0.78 + level * 0.22)
+          : level;
+      _hasSpeechLevel = true;
+    }
+
+    // Track conditions with hysteresis.
+    final isClippingNow = clipFrac >= 0.025;
+    final isNoisyNow = _noiseFloorLevel >= 0.24 ||
+        (isSpeech && _noiseFloorLevel >= 0.09 && _smoothedSpeechLevel < _noiseFloorLevel * 1.75) ||
+        _highForeignMs >= 1400;
+    final isTooFarNow = !isNoisyNow &&
+        ((isSpeech && level >= 0.008 && level < 0.11) || weakSubThresholdMs >= 1400);
+
+    if (isClippingNow) {
+      _clippingMs += chunkMs;
+      _goodMs = 0;
+    } else {
+      _clippingMs = math.max(0, _clippingMs - chunkMs);
+    }
+
+    if (isNoisyNow) {
+      _noisyMs += chunkMs;
+      _goodMs = 0;
+    } else {
+      _noisyMs = math.max(0, _noisyMs - chunkMs);
+    }
+
+    if (isTooFarNow) {
+      _tooFarMs += chunkMs;
+      _goodMs = 0;
+    } else {
+      _tooFarMs = math.max(0, _tooFarMs - chunkMs);
+    }
+
+    if (!isClippingNow && !isNoisyNow && !isTooFarNow && isSpeech && level >= 0.11) {
+      _goodMs += chunkMs;
+    }
+
+    _reconcileStatus();
+  }
+
+  /// Evaluates `<foreign>` token ratio from `chunk.decoded.tokens`.
+  void ingestTokens(List<TajweedToken> tokens, {int windowMs = 320}) {
+    if (tokens.length < 6) {
+      _lastForeignRatio = 0.0;
+      _highForeignMs = math.max(0, _highForeignMs - windowMs);
+      return;
+    }
+    var foreign = 0;
+    for (final t in tokens) {
+      if (t.id == TajweedPhonemeFormatter.foreignId) foreign++;
+    }
+    final ratio = foreign / tokens.length;
+    _lastForeignRatio = ratio;
+    if (ratio >= 0.35) {
+      _highForeignMs += windowMs;
+      _noisyMs = math.max(_noisyMs, _highForeignMs);
+      _goodMs = 0;
+    } else {
+      _highForeignMs = math.max(0, _highForeignMs - windowMs);
+    }
+    _reconcileStatus();
+  }
+
+  /// Uses whole-take `conf` mean sigmoid after a take to reinforce noisy/distant
+  /// warnings without altering any calibrated engine flag.
+  void evaluateTakeConfidence(double? meanConf) {
+    if (meanConf == null) return;
+    if (meanConf < 0.38 && _status == AudioHealthStatus.good) {
+      if (_noiseFloorLevel >= 0.12 || _lastForeignRatio >= 0.25) {
+        _status = AudioHealthStatus.noisy;
+      } else if (_hasSpeechLevel && _smoothedSpeechLevel < 0.14) {
+        _status = AudioHealthStatus.tooFar;
+      }
+    }
+  }
+
+  void _reconcileStatus() {
+    if (_clippingMs >= 600) {
+      _status = AudioHealthStatus.clipping;
+    } else if (_noisyMs >= 1400) {
+      _status = AudioHealthStatus.noisy;
+    } else if (_tooFarMs >= 1400) {
+      _status = AudioHealthStatus.tooFar;
+    } else if (_goodMs >= 1200 && _status != AudioHealthStatus.good) {
+      _status = AudioHealthStatus.good;
+    }
+  }
+}
+
 /// Lightweight 400 ms pre-roll energy gate with haptic-vibration mute cooldown.
 ///
 /// Keeps `TajweedSession` and `PcmTakeBuffer` completely idle during pure
@@ -1076,7 +1322,7 @@ class PreRollSpeechGate {
   PreRollSpeechGate({
     this.sampleRate = TajweedFormerService.pcmSampleRate,
     this.preRollMs = 400,
-    this.speechLevelThreshold = 0.045,
+    this.speechLevelThreshold = 0.032,
     this.sustainMs = 40,
   });
 
@@ -1088,10 +1334,15 @@ class PreRollSpeechGate {
   final List<Int16List> _preRoll = [];
   int _preRollSamples = 0;
   int _sustainedSamples = 0;
+  int _weakSubThresholdSamples = 0;
   bool _isOpen = false;
   DateTime? _mutedUntil;
 
   bool get isOpen => _isOpen;
+
+  /// Accumulated duration (ms) of weak voice energy (`0.012 .. threshold`)
+  /// while the gate remained closed (signals the learner may be too far away).
+  int get weakSubThresholdMs => (_weakSubThresholdSamples * 1000) ~/ sampleRate;
 
   bool get isMuted =>
       _mutedUntil != null && DateTime.now().isBefore(_mutedUntil!);
@@ -1100,6 +1351,7 @@ class PreRollSpeechGate {
     _preRoll.clear();
     _preRollSamples = 0;
     _sustainedSamples = 0;
+    _weakSubThresholdSamples = 0;
     _isOpen = false;
     _mutedUntil = muteFor == null ? null : DateTime.now().add(muteFor);
   }
@@ -1112,11 +1364,13 @@ class PreRollSpeechGate {
     _preRoll.clear();
     _preRollSamples = 0;
     _sustainedSamples = 0;
+    _weakSubThresholdSamples = 0;
   }
 
   List<Int16List> ingest(
     Int16List samples, {
     double? levelOverride,
+    double? dynamicThreshold,
     DateTime? now,
   }) {
     if (samples.isEmpty) return const [];
@@ -1134,16 +1388,23 @@ class PreRollSpeechGate {
       _preRollSamples -= _preRoll.removeAt(0).length;
     }
 
+    final threshold = dynamicThreshold ?? speechLevelThreshold;
     final lvl = levelOverride ?? ContinuousPcmMic.computeNormalizedLevel(samples);
-    if (lvl >= speechLevelThreshold) {
+    if (lvl >= threshold) {
       _sustainedSamples += samples.length;
+      _weakSubThresholdSamples = 0;
+    } else if (lvl >= 0.012) {
+      _sustainedSamples = 0;
+      _weakSubThresholdSamples += samples.length;
     } else {
       _sustainedSamples = 0;
+      _weakSubThresholdSamples = math.max(0, _weakSubThresholdSamples - samples.length);
     }
 
     final minSustainSamples = (sustainMs * sampleRate) ~/ 1000;
     if (_sustainedSamples >= minSustainSamples) {
       _isOpen = true;
+      _weakSubThresholdSamples = 0;
       final out = List<Int16List>.from(_preRoll);
       _preRoll.clear();
       _preRollSamples = 0;
@@ -1168,6 +1429,7 @@ class _TopLevelEvalArgs {
     required this.computeMadd,
     required this.computeAttrs,
     required this.computeWordReadout,
+    this.isSubSpan = false,
   });
 
   final EngineInput input;
@@ -1181,6 +1443,7 @@ class _TopLevelEvalArgs {
   final bool computeMadd;
   final bool computeAttrs;
   final bool computeWordReadout;
+  final bool isSubSpan;
 }
 
 EngineResult _runEngineEvalStatic(_TopLevelEvalArgs a) {
@@ -1203,6 +1466,7 @@ EngineResult _runEngineEvalStatic(_TopLevelEvalArgs a) {
     calibrationSha256: a.calibrationSha256,
     context: a.context,
     preset: a.preset,
+    isSubSpan: a.isSubSpan,
   );
   return base.copyWithAudit(audit);
 }
@@ -1223,6 +1487,7 @@ class _EngineEvalRequest {
     required this.computeMadd,
     required this.computeAttrs,
     required this.computeWordReadout,
+    this.isSubSpan = false,
   });
 
   final int id;
@@ -1237,6 +1502,7 @@ class _EngineEvalRequest {
   final bool computeMadd;
   final bool computeAttrs;
   final bool computeWordReadout;
+  final bool isSubSpan;
 }
 
 class _EngineWorker {
@@ -1310,6 +1576,7 @@ class _EngineWorker {
               calibrationSha256: msg.calibrationSha256,
               context: msg.context,
               preset: msg.preset,
+              isSubSpan: msg.isSubSpan,
             );
             res = res.copyWithAudit(audit);
           }
@@ -1333,6 +1600,7 @@ class _EngineWorker {
     required bool computeMadd,
     required bool computeAttrs,
     required bool computeWordReadout,
+    bool isSubSpan = false,
   }) {
     if (_closed) {
       return Future.error(StateError('Engine worker is closed.'));
@@ -1353,6 +1621,7 @@ class _EngineWorker {
       computeMadd: computeMadd,
       computeAttrs: computeAttrs,
       computeWordReadout: computeWordReadout,
+      isSubSpan: isSubSpan,
     ));
     return completer.future;
   }

@@ -258,6 +258,7 @@ class TajweedMultiHeadAudit {
     bool foldWordBarInter4 = false,
     bool foldWordBarId = false,
     bool computeSiteConfirm = false,
+    bool isSubSpan = false,
   }) {
     final path = baseResult.path;
     final pathWord = baseResult.pathWord;
@@ -522,7 +523,12 @@ class TajweedMultiHeadAudit {
     final flags = <MultiHeadFlag>[];
     if (profile != null) {
       // 1. Whole-ayah mismatch (`wrong_ayah`)
-      if (profile.wrongAyahGapPerUnitMin != null && profile.wrongAyahGapTotalMin != null) {
+      // Sub-span safety: thresholds were calibrated on full ayahs; suppress
+      // `wrong_ayah` on short (< 6 word) mid-ayah clause slices.
+      final allowWrongAyah = !isSubSpan || sortedWords.length >= 6;
+      if (allowWrongAyah &&
+          profile.wrongAyahGapPerUnitMin != null &&
+          profile.wrongAyahGapTotalMin != null) {
         final gaps = [
           for (final hName in profile.wrongAyahHeads)
             if (ayahGaps.containsKey(hName)) ayahGaps[hName]!,
@@ -555,8 +561,10 @@ class TajweedMultiHeadAudit {
 
       // 2. Per-word whole-word substitution (`word_sub`) & deletion (`word_del`)
       if (flags.isEmpty) {
+        final lastWordId = sortedWords.isEmpty ? -1 : sortedWords.last;
         for (final wm in wordMetrics) {
-          if (profile.wordDelMinHeads != null) {
+          final skipFinalDelOnSubSpan = isSubSpan && wm.wordIndex == lastWordId;
+          if (!skipFinalDelOnSubSpan && profile.wordDelMinHeads != null) {
             final d = wm.delLlrMin;
             final meanOk =
                 profile.wordDelMeanHeads == null || wm.delLlrMean >= profile.wordDelMeanHeads!;

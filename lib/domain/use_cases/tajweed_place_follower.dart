@@ -436,7 +436,7 @@ class TajweedPlaceFollower {
     _RefStream ref,
   ) {
     final m = heard.length;
-    final maxTarget = math.min(ref.units.length, m + 20);
+    final int maxTarget = math.min<int>(ref.units.length, m + math.max<int>(32, m ~/ 4));
     if (m == 0 || maxTarget == 0) {
       return const _PrefixAlignResult(
         distance: 0,
@@ -450,7 +450,7 @@ class TajweedPlaceFollower {
     const int inf = 1 << 29;
     final cols = maxTarget + 1;
     final useBanded = m * maxTarget > 60000;
-    final bandHalf = useBanded ? 48 : cols;
+    final bandHalf = useBanded ? 80 : cols;
 
     // 0 = diag, 1 = up (skip heard token), 2 = left (skip target unit)
     final traceStride = useBanded ? (bandHalf * 2 + 1) : cols;
@@ -858,18 +858,48 @@ class TajweedPlaceFollower {
     var flatForTracking = flat;
     int? ayahStartTok;
 
-    // Auto-detect spontaneous restart from word 0 during a mid-ayah retry!
-    if (effectiveStart > 0 && flat.length >= 6) {
-      final fullPlusNextRef = _buildRefStream([...fullActiveWords, ...nextWords]);
-      final fullAlign = _alignPrefix(flat, fullPlusNextRef);
-      if (fullAlign.normalizedSim >= 0.78 &&
-          fullAlign.normalizedSim > bestAlign.normalizedSim + 0.14) {
-        effectiveStart = 0;
-        activeWords = fullActiveWords;
-        activeRef = _buildRefStream(activeWords);
-        activePlusNextRef = fullPlusNextRef;
-        bestRef = fullPlusNextRef;
-        bestAlign = fullAlign;
+    // Auto-detect spontaneous restart from word 0 OR natural 1-3 word Rabt
+    // lead-in backtracking during a mid-ayah resume!
+    if (effectiveStart > 0 && flat.length >= 4) {
+      if (flat.length >= 6) {
+        final fullPlusNextRef = _buildRefStream([...fullActiveWords, ...nextWords]);
+        final fullAlign = _alignPrefix(flat, fullPlusNextRef);
+        if (fullAlign.normalizedSim >= 0.78 &&
+            fullAlign.normalizedSim > bestAlign.normalizedSim + 0.14) {
+          effectiveStart = 0;
+          activeWords = fullActiveWords;
+          activeRef = _buildRefStream(activeWords);
+          activePlusNextRef = fullPlusNextRef;
+          bestRef = fullPlusNextRef;
+          bestAlign = fullAlign;
+        }
+      }
+      if (effectiveStart > 0 && bestAlign.normalizedSim < 0.72) {
+        final earliestCand = math.max(0, effectiveStart - 3);
+        var bestCandStart = effectiveStart;
+        var bestCandAlign = bestAlign;
+        var bestCandRef = bestRef;
+        var bestCandWords = activeWords;
+        for (var candStart = earliestCand; candStart < effectiveStart; candStart++) {
+          final candWords = fullActiveWords.sublist(candStart);
+          final candRef = _buildRefStream([...candWords, ...nextWords]);
+          final candAlign = _alignPrefix(flat, candRef);
+          if (candAlign.normalizedSim >= 0.76 &&
+              candAlign.normalizedSim > bestCandAlign.normalizedSim + 0.12) {
+            bestCandStart = candStart;
+            bestCandAlign = candAlign;
+            bestCandRef = candRef;
+            bestCandWords = candWords;
+          }
+        }
+        if (bestCandStart < effectiveStart) {
+          effectiveStart = bestCandStart;
+          activeWords = bestCandWords;
+          activeRef = _buildRefStream(activeWords);
+          activePlusNextRef = bestCandRef;
+          bestRef = bestCandRef;
+          bestAlign = bestCandAlign;
+        }
       }
     }
 
@@ -971,6 +1001,22 @@ class TajweedPlaceFollower {
       restartTok = _detectCleanRestartTokenIdx(ayah: active, flat: flatForTracking);
     }
 
+    // Detect mid-ayah 1-3 word breath-backtrack repeats on long ayahs so
+    // brief phrase repetitions do not drop similarity into `isUnmatchedSpeech`.
+    var hasMidBacktrackRepeat = false;
+    if (openingWords == 0 &&
+        restartTok == null &&
+        flatForTracking.length >= 16 &&
+        activeWords.length >= 8 &&
+        bestAlign.normalizedSim < 0.60) {
+      final tailOffset = math.max(0, flatForTracking.length - 28);
+      final tailSlice = flatForTracking.sublist(tailOffset);
+      final freeTail = _alignFreeStart(tailSlice, activeRef);
+      if (freeTail.targetEnd >= 6 && freeTail.normalizedSim >= 0.72) {
+        hasMidBacktrackRepeat = true;
+      }
+    }
+
     // 2. Check wrong/skipped ayah (`jumpedAhead`) or earlier ayah (`earlierAyah`).
     //    Requires strong multi-word confirmation (at least 8 meaningful tokens,
     //    high similarity >= 0.74, and clear margin over active ayah).
@@ -1012,7 +1058,8 @@ class TajweedPlaceFollower {
     // Clean Arabic speech (low `<foreign>` ratio) that doesn't match the active
     // ayah or any nearby ayah MUST NOT be discarded as `noise` — route it to
     // calibrated evaluation so wrong-ayah attempts are caught cleanly.
-    if (ayahStartTok == null &&
+    if (!hasMidBacktrackRepeat &&
+        ayahStartTok == null &&
         openingWords == 0 &&
         restartTok == null &&
         flatForTracking.length >= 6 &&

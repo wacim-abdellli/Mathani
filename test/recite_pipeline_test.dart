@@ -816,4 +816,136 @@ void main() {
       expect(retrackedAt1.reachedEnd, isTrue);
     });
   });
+
+  group('Phase 1 — Long-ayah accuracy & audio environment monitor', () {
+    test('40-word long ayah paused at 70% (word 28) checkpoints as mid, NEVER full', () {
+      final plan = resolveEndpointDecision(
+        pauseTargetMs: 380,
+        phCount: 40,
+        startPh: 0,
+        followedWordCount: 28,
+        reachedEnd: false,
+        isUnmatchedSpeech: false,
+        isNoise: false,
+        isEarlierAyah: false,
+        isUnmatched: false,
+        isStrayGarbage: false,
+        trailingUnmatchedTokens: 0,
+        lastMatchedStoppable: true,
+        isClauseOrWaqf: true,
+        longAyahCheckpoints: true,
+      );
+      expect(plan.action, 'mid');
+      expect(plan.useMidEnd, isTrue);
+      expect(plan.targetSilenceMs, 780);
+    });
+
+    test('short <= 5 word ayah with 4/5 words allows full check', () {
+      final plan = resolveEndpointDecision(
+        pauseTargetMs: 380,
+        phCount: 4,
+        startPh: 0,
+        followedWordCount: 3,
+        reachedEnd: false,
+        isUnmatchedSpeech: false,
+        isNoise: false,
+        isEarlierAyah: false,
+        isUnmatched: false,
+        isStrayGarbage: false,
+        trailingUnmatchedTokens: 0,
+        lastMatchedStoppable: true,
+        isClauseOrWaqf: false,
+        longAyahCheckpoints: true,
+      );
+      expect(plan.action, 'full');
+    });
+
+    test('mid-ayah Rabt lead-in (-2 words) auto-backtracks effectiveStartWordIdx', () {
+      final words = [
+        [2, 31, 24, 31, 25, 31],
+        [10, 31, 24, 32, 23, 31],
+        [24, 31, 23, 32, 16, 34, 3, 33],
+        [24, 34, 11, 31, 29, 31, 3, 31],
+        [21, 35, 27, 32, 27, 33],
+        [10, 31, 26, 31, 24, 32, 24, 31],
+        [25, 33, 16, 31, 22, 35, 26, 31],
+      ];
+      final follower = TajweedPlaceFollower(
+        surahNumber: 2,
+        ayahs: [
+          TajweedPlaceAyah(
+            verseNumber: 2,
+            displayWordCount: words.length,
+            words: [for (var i = 0; i < words.length; i++) TajweedPlaceWord(index: i, forms: [words[i]])],
+          ),
+        ],
+      );
+      // Learner resumes from word 2 even though resume pointer was at word 4.
+      final resumed = [for (var w = 2; w < words.length; w++) ...words[w]];
+      final tokens = [for (var i = 0; i < resumed.length; i++) _tok(resumed[i], i * 40)];
+      final res = follower.trackTokens(
+        activeAyahIdx: 0,
+        tokens: tokens,
+        allowTaawudh: false,
+        startWordIdx: 4,
+      );
+      expect(res.effectiveStartWordIdx, 2);
+      expect(res.reachedEnd, isTrue);
+    });
+
+    test('detectInternalPauseWords finds >= 260ms breath pauses between words', () {
+      final tokens = [
+        TajweedToken(id: 2, name: '', firstMs: 0, peakMs: 20, lastMs: 40, confidence: 1.0),
+        TajweedToken(id: 31, name: '', firstMs: 40, peakMs: 60, lastMs: 80, confidence: 1.0),
+        // 420ms breath pause before word 1 starts at token index 2
+        TajweedToken(id: 3, name: '', firstMs: 500, peakMs: 520, lastMs: 540, confidence: 1.0),
+        TajweedToken(id: 32, name: '', firstMs: 540, peakMs: 560, lastMs: 580, confidence: 1.0),
+        // 80ms normal transition before word 2 starts at token index 4
+        TajweedToken(id: 4, name: '', firstMs: 660, peakMs: 680, lastMs: 700, confidence: 1.0),
+      ];
+      final pauses = detectInternalPauseWords(
+        tokens: tokens,
+        wordBreakTokenIndices: {2, 4},
+        startWordIdx: 10,
+        totalPhoneticWords: 20,
+      );
+      expect(pauses, {10});
+    });
+
+    test('AudioEnvironmentMonitor flags tooFar, noisy, clipping, and clears cleanly', () {
+      final monitor = AudioEnvironmentMonitor();
+      final chunk = Int16List(3200); // 200ms at 16kHz
+      expect(monitor.status, AudioHealthStatus.good);
+
+      // Sustained weak voice (200ms x 8 = 1600ms) -> tooFar
+      for (var i = 0; i < 8; i++) {
+        monitor.ingestPcm(chunk, isSpeech: true, levelOverride: 0.04, clippingFractionOverride: 0.0);
+      }
+      expect(monitor.status, AudioHealthStatus.tooFar);
+      expect(monitor.noticeAr, isNotNull);
+
+      // Clean strong speech (200ms x 10 = 2000ms) -> clears back to good
+      for (var i = 0; i < 10; i++) {
+        monitor.ingestPcm(chunk, isSpeech: true, levelOverride: 0.35, clippingFractionOverride: 0.0);
+      }
+      expect(monitor.status, AudioHealthStatus.good);
+
+      // High clipping spike (200ms x 4 = 800ms) -> clipping
+      for (var i = 0; i < 4; i++) {
+        monitor.ingestPcm(chunk, isSpeech: true, levelOverride: 0.9, clippingFractionOverride: 0.08);
+      }
+      expect(monitor.status, AudioHealthStatus.clipping);
+
+      // Reset & high <foreign> ratio -> noisy
+      monitor.reset();
+      final noisyToks = [
+        for (var i = 0; i < 10; i++)
+          TajweedToken(id: i < 5 ? TajweedPhonemeFormatter.foreignId : 2, name: '', firstMs: i * 40, peakMs: i * 40, lastMs: i * 40 + 20, confidence: 0.5),
+      ];
+      for (var i = 0; i < 6; i++) {
+        monitor.ingestTokens(noisyToks, windowMs: 320);
+      }
+      expect(monitor.status, AudioHealthStatus.noisy);
+    });
+  });
 }

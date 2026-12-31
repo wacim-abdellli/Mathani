@@ -64,6 +64,8 @@ class ReciteController extends ChangeNotifier {
   final ContinuousPcmMic _mic = ContinuousPcmMic();
   final PcmTakeBuffer _takeBuf = PcmTakeBuffer(maxSeconds: 120);
   final PreRollSpeechGate _speechGate = PreRollSpeechGate();
+  final AudioEnvironmentMonitor _audioMonitor = AudioEnvironmentMonitor();
+  final List<double> _waveformBars = List<double>.filled(12, 0.08, growable: true);
   final AudioPlayer _replayPlayer = AudioPlayer();
   final List<Int16List> _handoffQueue = [];
 
@@ -119,6 +121,7 @@ class ReciteController extends ChangeNotifier {
   bool _showTajweedGuide = false;
   bool _showRawPhonetics = false;
   bool _showDiagnostics = false;
+  bool _longAyahCheckpoints = true;
   String? _diagJson;
   String? _inlineNoticeAr;
   final Map<int, List<TajweedRuleGuideItem>> _tajweedGuideCache = {};
@@ -229,6 +232,10 @@ class ReciteController extends ChangeNotifier {
   bool get showTajweedGuide => _showTajweedGuide;
   bool get showRawPhonetics => _showRawPhonetics;
   bool get showDiagnostics => _showDiagnostics;
+  bool get longAyahCheckpoints => _longAyahCheckpoints;
+  AudioHealthStatus get audioHealthStatus => _audioMonitor.status;
+  String? get audioHealthNoticeAr => _audioMonitor.noticeAr;
+  List<double> get waveformBars => List.unmodifiable(_waveformBars);
   String? get diagJson => _diagJson;
   String? get inlineNoticeAr => _inlineNoticeAr;
 
@@ -630,6 +637,26 @@ class ReciteController extends ChangeNotifier {
     _showTajweedGuide = enabled;
     if (enabled) unawaited(_loadTajweedGuideForActive());
     _safeNotify();
+  }
+
+  void setLongAyahCheckpoints(bool enabled) {
+    if (_longAyahCheckpoints == enabled) return;
+    _longAyahCheckpoints = enabled;
+    _safeNotify();
+  }
+
+  /// Display word indices where natural breath/clause checkpoints exist on
+  /// long ayahs (`>= 14` words), combining Mushaf pause marks and V12 clauses.
+  Set<int> clauseCheckpointDisplayWordsFor(CanonicalVerse verse) {
+    final words = displayWordsFor(verse);
+    if (words.length < 14) return const {};
+    final out = <int>{};
+    for (var i = 2; i < words.length - 2; i++) {
+      if (TajweedPhonemeFormatter.endsWithPauseMark(words[i])) {
+        out.add(i);
+      }
+    }
+    return out;
   }
 
   void cancelAutoRetry() {
@@ -1165,6 +1192,10 @@ class ReciteController extends ChangeNotifier {
     HapticFeedback.mediumImpact();
     _handoffQueue.clear();
     _takeBuf.clear();
+    _audioMonitor.reset();
+    for (var i = 0; i < _waveformBars.length; i++) {
+      _waveformBars[i] = 0.08;
+    }
     _pausedOnNote = false;
     _isPaused = false;
     _isListening = true;
@@ -1241,6 +1272,12 @@ class ReciteController extends ChangeNotifier {
 
   void _onMicSamples(Int16List samples) {
     if (!_isListening || _isUsingSampleClip) return;
+    final prevHealth = _audioMonitor.status;
+    final lvl = ContinuousPcmMic.computeNormalizedLevel(samples);
+    if (!_isEvaluating) {
+      _waveformBars.removeAt(0);
+      _waveformBars.add(lvl.clamp(0.08, 1.0));
+    }
     if (_isEvaluating) {
       if (!_speechGate.isMuted) {
         _handoffQueue.add(samples);
@@ -1250,7 +1287,20 @@ class ReciteController extends ChangeNotifier {
       }
       return;
     }
-    final readyChunks = _speechGate.ingest(samples);
+    final readyChunks = _speechGate.ingest(
+      samples,
+      levelOverride: lvl,
+      dynamicThreshold: _audioMonitor.adaptiveOnsetThreshold,
+    );
+    _audioMonitor.ingestPcm(
+      samples,
+      isSpeech: _isSpeaking || (_speechGate.isOpen && lvl >= _audioMonitor.adaptiveOnsetThreshold),
+      levelOverride: lvl,
+      weakSubThresholdMs: _speechGate.weakSubThresholdMs,
+    );
+    if (_audioMonitor.status != prevHealth) {
+      _safeNotify();
+    }
     if (readyChunks.isEmpty) return;
     final s = _currentSession;
     for (final chunk in readyChunks) {
@@ -1363,6 +1413,7 @@ class ReciteController extends ChangeNotifier {
       if (_showMidAyahRescue) _showMidAyahRescue = false;
     }
     _lastTokens = decoded.tokens;
+    _audioMonitor.ingestTokens(decoded.tokens);
 
     var meaningfulCount = 0;
     for (final tok in decoded.tokens) {
@@ -1613,13 +1664,6 @@ class ReciteController extends ChangeNotifier {
     final startPh = _ayahResumePhoneticWord.clamp(0, math.max(0, phCount - 1)).toInt();
     final wordsCoveredInTake = (place?.followedWordCount ?? 0) - startPh;
     final remainingWords = phCount - startPh;
-    final coveredMost = phCount > 0 &&
-        place != null &&
-        !place.isUnmatchedSpeech &&
-        (remainingWords <= 2
-            ? place.followedWordCount >= phCount
-            : wordsCoveredInTake >= (remainingWords * 0.70).ceil());
-
     final isNoise = place?.status == PlaceStatus.noise;
     final isEarlierAyah = place?.status == PlaceStatus.earlierAyah;
     final isUnmatched = !isEarlierAyah &&
@@ -1634,60 +1678,45 @@ class ReciteController extends ChangeNotifier {
         !isNoise &&
         !isEarlierAyah;
 
-    String? action;
-    int targetSilenceMs = pauseTarget;
-    int? midEndPh;
-
-    if (isEarlierAyah) {
-      action = 'flush_rabt';
-      targetSilenceMs = 1100;
-    } else if (place?.reachedEnd == true) {
-      action = 'full';
-      targetSilenceMs = pauseTarget;
-    } else if (coveredMost) {
-      action = 'full';
-      targetSilenceMs = math.max(950, pauseTarget);
-    } else if (place != null &&
-        !place.isUnmatchedSpeech &&
-        phCount >= 6 &&
-        !place.reachedEnd &&
-        ayahTrack != null &&
-        verse != null) {
-      final lastMatchedPh = (place.followedWordCount - 1).clamp(startPh, phCount - 1).toInt();
-      final stoppable = ayahTrack.words[lastMatchedPh].stoppableAfter;
+    var isClauseOrWaqf = false;
+    var lastMatchedStoppable = false;
+    final lastMatchedPh = phCount > 0
+        ? ((place?.followedWordCount ?? 0) - 1).clamp(startPh, phCount - 1).toInt()
+        : startPh;
+    if (ayahTrack != null && verse != null && phCount > 0 && place != null && !place.isUnmatchedSpeech) {
+      lastMatchedStoppable = ayahTrack.words[lastMatchedPh].stoppableAfter;
       final dispWords = displayWordsFor(verse);
       final dispIdx = TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
         lastMatchedPh,
         phCount,
         dispWords.length,
       );
-      final isWaqf =
+      isClauseOrWaqf =
           dispIdx < dispWords.length && TajweedPhonemeFormatter.endsWithPauseMark(dispWords[dispIdx]);
-      final phrasePauseMs = isWaqf ? 850 : 1150;
-
-      if (wordsCoveredInTake >= 1 && place.trailingUnmatchedTokens >= 3) {
-        action = 'mid';
-        targetSilenceMs = 1050;
-        midEndPh = (lastMatchedPh + 1).clamp(startPh, phCount - 1).toInt();
-      } else if (wordsCoveredInTake >= 2 && stoppable) {
-        action = 'mid';
-        targetSilenceMs = phrasePauseMs;
-        midEndPh = lastMatchedPh;
-      }
     }
 
-    if (action == null) {
-      if (isNoise) {
-        action = 'flush_noise';
-        targetSilenceMs = 1100;
-      } else if (isUnmatched) {
-        action = 'full';
-        targetSilenceMs = 1400;
-      } else if (isStrayGarbage) {
-        action = 'flush_noise';
-        targetSilenceMs = 2200;
-      }
-    }
+    final plan = resolveEndpointDecision(
+      pauseTargetMs: pauseTarget,
+      phCount: phCount,
+      startPh: startPh,
+      followedWordCount: place?.followedWordCount ?? 0,
+      reachedEnd: place?.reachedEnd ?? false,
+      isUnmatchedSpeech: place?.isUnmatchedSpeech ?? false,
+      isNoise: isNoise,
+      isEarlierAyah: isEarlierAyah,
+      isUnmatched: isUnmatched,
+      isStrayGarbage: isStrayGarbage,
+      trailingUnmatchedTokens: place?.trailingUnmatchedTokens ?? 0,
+      lastMatchedStoppable: lastMatchedStoppable,
+      isClauseOrWaqf: isClauseOrWaqf,
+      longAyahCheckpoints: _longAyahCheckpoints,
+    );
+    final action = plan.action;
+    final targetSilenceMs = plan.targetSilenceMs;
+    final midEndPh = plan.useMidEnd
+        ? (plan.midEndOffset + lastMatchedPh).clamp(startPh, math.max(startPh, phCount - 1)).toInt()
+        : null;
+    assert(remainingWords >= 0);
 
     if (action == null) return;
 
@@ -2443,6 +2472,14 @@ class ReciteController extends ChangeNotifier {
     };
 
     final isMemMode = _mode == ReciteMode.memorization;
+    final internalPauses = detectInternalPauseWords(
+      tokens: _lastTokens,
+      wordBreakTokenIndices: _lastPlace?.wordBreakTokenIndices ?? const {},
+      startWordIdx: startWordIdx,
+      totalPhoneticWords: _placeFollower != null && _activeIdx < _placeFollower!.ayahs.length
+          ? _placeFollower!.ayahs[_activeIdx].wordCount
+          : 0,
+    );
     final eval = await _tf.evaluateAyahTake(
       heads: heads,
       surah: _currentSpec.surahNumber,
@@ -2457,6 +2494,7 @@ class ReciteController extends ChangeNotifier {
       computeWordReadout: true,
       startWordIdx: startWordIdx,
       endWordIdx: endWordIdx,
+      internalPauseAfterWords: internalPauses,
     );
     if (eval == null) {
       return AyahTakeResult(
@@ -2465,6 +2503,7 @@ class ReciteController extends ChangeNotifier {
         wavBytes: wavBytes,
       );
     }
+    _audioMonitor.evaluateTakeConfidence(eval.multiHeadAudit?.meanConf);
 
     final fullRefWords = await _tf.referenceWords(_currentSpec.surahNumber, verse.verseNumber);
     final wordIds = eval.pathWord.toSet();
@@ -2693,4 +2732,115 @@ class ReciteController extends ChangeNotifier {
     _cleanupTempWavFiles();
     super.dispose();
   }
+}
+
+/// Pure endpoint decision returned by [resolveEndpointDecision].
+///
+/// Key accuracy guarantee: on medium/long ayahs (`phCount >= 6`), pausing
+/// mid-ayah (even at 70%!) **never** triggers a premature `full` ayah
+/// evaluation against unrecited trailing words — it checkpoints cleanly as
+/// `mid` instead.
+({String? action, int targetSilenceMs, bool useMidEnd, int midEndOffset})
+    resolveEndpointDecision({
+  required int pauseTargetMs,
+  required int phCount,
+  required int startPh,
+  required int followedWordCount,
+  required bool reachedEnd,
+  required bool isUnmatchedSpeech,
+  required bool isNoise,
+  required bool isEarlierAyah,
+  required bool isUnmatched,
+  required bool isStrayGarbage,
+  required int trailingUnmatchedTokens,
+  required bool lastMatchedStoppable,
+  required bool isClauseOrWaqf,
+  required bool longAyahCheckpoints,
+}) {
+  final wordsCoveredInTake = followedWordCount - startPh;
+  final remainingWords = phCount - startPh;
+  // Only allow `coveredMost` on very short ayahs (<= 5 words) where at most 1
+  // trailing word was missed; medium/long ayahs MUST reach the end or stop
+  // cleanly at a mid-ayah clause checkpoint.
+  final coveredShortAyah = phCount > 0 &&
+      phCount <= 5 &&
+      !isUnmatchedSpeech &&
+      remainingWords > 0 &&
+      wordsCoveredInTake >= remainingWords - 1 &&
+      wordsCoveredInTake >= 1;
+
+  if (isEarlierAyah) {
+    return (action: 'flush_rabt', targetSilenceMs: 1100, useMidEnd: false, midEndOffset: 0);
+  }
+  if (reachedEnd) {
+    return (action: 'full', targetSilenceMs: pauseTargetMs, useMidEnd: false, midEndOffset: 0);
+  }
+  if (coveredShortAyah) {
+    return (
+      action: 'full',
+      targetSilenceMs: math.max(950, pauseTargetMs),
+      useMidEnd: false,
+      midEndOffset: 0,
+    );
+  }
+
+  if (!isUnmatchedSpeech && phCount >= 6 && !reachedEnd) {
+    final isLongAyah = phCount >= 14;
+    if (wordsCoveredInTake >= 1 && trailingUnmatchedTokens >= 3) {
+      return (action: 'mid', targetSilenceMs: 1050, useMidEnd: true, midEndOffset: 1);
+    }
+    if (longAyahCheckpoints && isLongAyah) {
+      if (wordsCoveredInTake >= 3 && isClauseOrWaqf) {
+        return (action: 'mid', targetSilenceMs: 780, useMidEnd: true, midEndOffset: 0);
+      }
+      if (wordsCoveredInTake >= 5 && lastMatchedStoppable) {
+        return (action: 'mid', targetSilenceMs: 1050, useMidEnd: true, midEndOffset: 0);
+      }
+    } else if (wordsCoveredInTake >= 2 && lastMatchedStoppable) {
+      return (
+        action: 'mid',
+        targetSilenceMs: isClauseOrWaqf ? 850 : 1150,
+        useMidEnd: true,
+        midEndOffset: 0,
+      );
+    }
+  }
+
+  if (isNoise) {
+    return (action: 'flush_noise', targetSilenceMs: 1100, useMidEnd: false, midEndOffset: 0);
+  }
+  if (isUnmatched) {
+    return (action: 'full', targetSilenceMs: 1400, useMidEnd: false, midEndOffset: 0);
+  }
+  if (isStrayGarbage) {
+    return (action: 'flush_noise', targetSilenceMs: 2200, useMidEnd: false, midEndOffset: 0);
+  }
+  return (action: null, targetSilenceMs: pauseTargetMs, useMidEnd: false, midEndOffset: 0);
+}
+
+/// Identifies 0-based global phonetic word indices where an internal breath
+/// pause (`>= minGapMs`) occurred between adjacent tokens inside a take so the
+/// Legal-Wajh pass prioritizes `waqf` before the pause and `ibtida` after it.
+Set<int> detectInternalPauseWords({
+  required List<TajweedToken> tokens,
+  required Set<int> wordBreakTokenIndices,
+  required int startWordIdx,
+  required int totalPhoneticWords,
+  int minGapMs = 260,
+}) {
+  if (tokens.length < 2 || wordBreakTokenIndices.isEmpty || totalPhoneticWords <= 1) {
+    return const {};
+  }
+  final pauses = <int>{};
+  final sortedBreaks = wordBreakTokenIndices.toList()..sort();
+  var currentWord = startWordIdx;
+  for (final brIdx in sortedBreaks) {
+    if (brIdx <= 0 || brIdx >= tokens.length) continue;
+    final gapMs = tokens[brIdx].firstMs - tokens[brIdx - 1].lastMs;
+    if (gapMs >= minGapMs && currentWord >= 0 && currentWord < totalPhoneticWords - 1) {
+      pauses.add(currentWord);
+    }
+    currentWord++;
+  }
+  return pauses;
 }
