@@ -13,10 +13,13 @@ import 'package:ayah_atlas/domain/use_cases/fsrs_and_recall.dart';
 import 'package:ayah_atlas/domain/use_cases/tajweed_feedback_engine.dart';
 import 'package:ayah_atlas/domain/use_cases/tajweed_multihead_audit.dart';
 import 'package:ayah_atlas/domain/use_cases/tajweed_phoneme_formatter.dart';
+import 'package:ayah_atlas/ui/core/theme.dart';
 import 'package:ayah_atlas/ui/core/widgets/quran_motif_icon.dart' show AyahCueKind;
 import 'package:ayah_atlas/ui/features/app_shell/view_models/app_view_model.dart';
 import 'package:ayah_atlas/ui/features/recite/recite_controller.dart';
 import 'package:ayah_atlas/ui/features/recite/recite_models.dart';
+import 'package:ayah_atlas/ui/features/recite/recite_mushaf_stage.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quranlab_tajweedformer/quranlab_tajweedformer.dart';
@@ -1273,6 +1276,159 @@ void main() {
       expect(flags, isNotEmpty);
       expect(flags.first.explanationAr, isNotNull);
       expect(flags.first.explanationAr, isNotEmpty);
+    });
+  });
+
+  group('Commit 1 — Full-Surah default scope & smooth Mushaf scroll', () {
+    test('defaults to fullSurah for >15-verse Surah when initialBranchIndex is null, keeps explicit branch', () async {
+      final vm = AppViewModel(
+        canonicalService: _TestCanonicalService(),
+        audioService: _TestAudioService(),
+        storageService: InMemoryLocalStorageService(),
+      );
+      final spec = SurahTreeSpec(
+        surahNumber: 80,
+        nameAr: 'سورة عبس',
+        subtitleAr: '',
+        centralThemeAr: '',
+        hafsCount: 20,
+        warshCount: 20,
+        branches: const [
+          TreeBranch(
+            branchId: 'b1',
+            titleAr: 'مقطع 1',
+            hintAr: '',
+            colorKey: ThematicColorKey.deepGold,
+            headerCue: AyahCueKind.emphasisCheck,
+            hafsRange: (1, 10),
+            warshRange: (1, 10),
+            blocks: [],
+          ),
+          TreeBranch(
+            branchId: 'b2',
+            titleAr: 'مقطع 2',
+            hintAr: '',
+            colorKey: ThematicColorKey.deepGold,
+            headerCue: AyahCueKind.emphasisCheck,
+            hafsRange: (11, 20),
+            warshRange: (11, 20),
+            blocks: [],
+          ),
+        ],
+      );
+      final verses = [
+        for (var i = 1; i <= 20; i++)
+          CanonicalVerse(
+            verseUid: '80:$i',
+            editionId: kHafsEditionId,
+            surahNumber: 80,
+            verseNumber: i,
+            textUthmani: 'عَبَسَ وَتَوَلَّىٰٓ أَن جَآءَهُ ٱلْأَعْمَىٰ',
+            searchNormalized: 'عبس وتولى',
+            sha256VerseHash: 'h$i',
+          ),
+      ];
+
+      final ctrlDefault = ReciteController(vm: vm, specOverride: spec, versesOverride: verses);
+      expect(ctrlDefault.scopeKind, ReciteScopeKind.fullSurah);
+      expect(ctrlDefault.selectedBranchIdx, isNull);
+      expect(ctrlDefault.activeVerses.length, 20);
+      ctrlDefault.dispose();
+
+      final ctrlBranch = ReciteController(
+        vm: vm,
+        initialBranchIndex: 1,
+        specOverride: spec,
+        versesOverride: verses,
+      );
+      expect(ctrlBranch.scopeKind, ReciteScopeKind.branch);
+      expect(ctrlBranch.selectedBranchIdx, 1);
+      expect(ctrlBranch.activeVerses.length, 10);
+      ctrlBranch.dispose();
+    });
+
+    testWidgets('ReciteMushafStage does not jump back to 0.0 when advancing activeVerse inside scrolled list', (tester) async {
+      final vm = AppViewModel(
+        canonicalService: _TestCanonicalService(),
+        audioService: _TestAudioService(),
+        storageService: InMemoryLocalStorageService(),
+      );
+      final spec = SurahTreeSpec(
+        surahNumber: 80,
+        nameAr: 'سورة عبس',
+        subtitleAr: '',
+        centralThemeAr: '',
+        hafsCount: 20,
+        warshCount: 20,
+        branches: const [
+          TreeBranch(
+            branchId: 'b1',
+            titleAr: 'مقطع 1',
+            hintAr: '',
+            colorKey: ThematicColorKey.deepGold,
+            headerCue: AyahCueKind.emphasisCheck,
+            hafsRange: (1, 20),
+            warshRange: (1, 20),
+            blocks: [],
+          ),
+        ],
+      );
+      final verses = [
+        for (var i = 1; i <= 20; i++)
+          CanonicalVerse(
+            verseUid: '80:$i',
+            editionId: kHafsEditionId,
+            surahNumber: 80,
+            verseNumber: i,
+            textUthmani: 'وَمَا يُدْرِيكَ لَعَلَّهُۥ يَزَّكَّىٰٓ أَوْ يَذَّكَّرُ فَتَنفَعَهُ ٱلذِّكْرَىٰٓ',
+            searchNormalized: 'وما يدريك',
+            sha256VerseHash: 'h$i',
+          ),
+      ];
+      final ctrl = ReciteController(vm: vm, specOverride: spec, versesOverride: verses);
+      final scrollCtrl = ScrollController();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 390,
+              height: 520,
+              child: ReciteMushafStage(
+                ctrl: ctrl,
+                palette: AtlasPalette.light,
+                scrollController: scrollCtrl,
+                onInspectFlag: (_, _) {},
+                onInspectAyah: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      ctrl.selectAyahIndex(10);
+      await tester.pumpAndSettle();
+      final offsetAt11 = scrollCtrl.offset;
+      expect(offsetAt11, greaterThan(40));
+
+      ctrl.selectAyahIndex(11);
+      await tester.pumpAndSettle();
+      expect(scrollCtrl.offset, greaterThanOrEqualTo(offsetAt11 - 5));
+
+      // Also verify advancing after manually scrolling down keeps offset smoothly
+      // without snapping back to 0.0 (proves no jumpTo(0) race in mushafFlow).
+      final maxScroll = scrollCtrl.position.maxScrollExtent;
+      expect(maxScroll, greaterThan(150));
+      scrollCtrl.jumpTo(maxScroll * 0.65);
+      await tester.pumpAndSettle();
+      final manualOffset = scrollCtrl.offset;
+      ctrl.selectAyahIndex(13);
+      await tester.pumpAndSettle();
+      expect(scrollCtrl.offset, greaterThan(manualOffset * 0.5));
+
+      scrollCtrl.dispose();
+      ctrl.dispose();
     });
   });
 }

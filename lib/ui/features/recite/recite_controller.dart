@@ -56,9 +56,6 @@ class ReciteController extends ChangeNotifier {
         initialBranchIndex < branches.length) {
       _scopeKind = ReciteScopeKind.branch;
       _selectedBranchIdx = initialBranchIndex;
-    } else if (_allVerses.length > 15 && branches.isNotEmpty) {
-      _scopeKind = ReciteScopeKind.branch;
-      _selectedBranchIdx = 0;
     } else {
       _scopeKind = ReciteScopeKind.fullSurah;
       _selectedBranchIdx = null;

@@ -89,6 +89,7 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
       versesOverride: widget.versesOverride,
       startInReciteAnywhere: widget.startInReciteAnywhere,
     );
+    _lastActiveVerseNum = _ctrl.activeVerse?.verseNumber ?? -1;
     _ctrl.addListener(_onCtrlChanged);
     WidgetsBinding.instance.addObserver(this);
     unawaited(_ctrl.init());
@@ -104,11 +105,13 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
     final vNum = _ctrl.activeVerse?.verseNumber ?? -1;
     if (vNum != _lastActiveVerseNum) {
       _lastActiveVerseNum = vNum;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _scrollCtrl.hasClients) {
-          _scrollCtrl.jumpTo(0);
-        }
-      });
+      if (_ctrl.canvasStyle == ReciteCanvasStyle.singleFocus) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _scrollCtrl.hasClients) {
+            _scrollCtrl.jumpTo(0);
+          }
+        });
+      }
     }
   }
 

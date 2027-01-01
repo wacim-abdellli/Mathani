@@ -46,6 +46,7 @@ class ReciteMushafStage extends StatefulWidget {
 
 class _ReciteMushafStageState extends State<ReciteMushafStage> {
   final Map<int, GlobalKey> _ayahKeys = {};
+  final GlobalKey _viewportKey = GlobalKey(debugLabel: 'mushaf-viewport');
   int _lastScrolledVerse = -1;
   int _lastScrolledCursor = -1;
 
@@ -58,6 +59,8 @@ class _ReciteMushafStageState extends State<ReciteMushafStage> {
   @override
   void initState() {
     super.initState();
+    _lastScrolledVerse = ctrl.activeVerse?.verseNumber ?? -1;
+    _lastScrolledCursor = ctrl.liveCursorDisplayIdx;
     ctrl.addListener(_maybeAutoScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToActive(animate: false));
   }
@@ -95,10 +98,22 @@ class _ReciteMushafStageState extends State<ReciteMushafStage> {
     if (active == null) return;
     final ctx = _ayahKeys[active.verseNumber]?.currentContext;
     if (ctx == null) return;
+    if (animate) {
+      final vpCtx = _viewportKey.currentContext;
+      final ayahObj = ctx.findRenderObject();
+      final vpObj = vpCtx?.findRenderObject();
+      if (ayahObj is RenderBox && vpObj is RenderBox && ayahObj.hasSize && vpObj.hasSize) {
+        final top = ayahObj.localToGlobal(Offset.zero, ancestor: vpObj).dy;
+        final bottom = top + ayahObj.size.height;
+        if (top >= vpObj.size.height * 0.14 && bottom <= vpObj.size.height * 0.72) {
+          return;
+        }
+      }
+    }
     Scrollable.ensureVisible(
       ctx,
-      alignment: 0.34,
-      duration: animate ? const Duration(milliseconds: 340) : Duration.zero,
+      alignment: 0.32,
+      duration: animate ? const Duration(milliseconds: 280) : Duration.zero,
       curve: Curves.easeOutCubic,
     );
   }
@@ -162,6 +177,7 @@ class _ReciteMushafStageState extends State<ReciteMushafStage> {
           ),
         Expanded(
           child: SingleChildScrollView(
+            key: _viewportKey,
             controller: widget.scrollController,
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
             child: RepaintBoundary(
