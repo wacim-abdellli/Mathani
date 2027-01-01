@@ -700,7 +700,9 @@ class ReciteController extends ChangeNotifier {
   }
 
   void setTajweedPreset(String preset) {
-    _tajweedPreset = preset;
+    final normalized = (preset == 'balanced') ? 'balanced' : 'strict';
+    if (_tajweedPreset == normalized) return;
+    _tajweedPreset = normalized;
     _safeNotify();
   }
 
@@ -1090,12 +1092,12 @@ class ReciteController extends ChangeNotifier {
   }
 
   /// Display word indices where natural breath/clause checkpoints exist on
-  /// long ayahs (`>= 14` words), combining Mushaf pause marks and V12 clauses.
+  /// medium and long ayahs (`>= 6` words), using canonical Mushaf pause marks.
   Set<int> clauseCheckpointDisplayWordsFor(CanonicalVerse verse) {
     final words = displayWordsFor(verse);
-    if (words.length < 14) return const {};
+    if (words.length < 6) return const {};
     final out = <int>{};
-    for (var i = 2; i < words.length - 2; i++) {
+    for (var i = 1; i < words.length - 1; i++) {
       if (TajweedPhonemeFormatter.endsWithPauseMark(words[i])) {
         out.add(i);
       }
@@ -3575,10 +3577,9 @@ class ReciteController extends ChangeNotifier {
 
 /// Pure endpoint decision returned by [resolveEndpointDecision].
 ///
-/// Key accuracy guarantee: on medium/long ayahs (`phCount >= 6`), pausing
-/// mid-ayah (even at 70%!) **never** triggers a premature `full` ayah
-/// evaluation against unrecited trailing words — it checkpoints cleanly as
-/// `mid` instead.
+/// Supports fine-grained word/phrase checkpoints (`phCount >= 3`) so learners
+/// never have to repeat 10–11 words on a hesitation or mid-ayah mistake, while
+/// keeping short sub-spans free of premature trailing `word_del` flags.
 ({String? action, int targetSilenceMs, bool useMidEnd, int midEndOffset})
     resolveEndpointDecision({
   required int pauseTargetMs,
@@ -3598,15 +3599,6 @@ class ReciteController extends ChangeNotifier {
 }) {
   final wordsCoveredInTake = followedWordCount - startPh;
   final remainingWords = phCount - startPh;
-  // Only allow `coveredMost` on very short ayahs (<= 5 words) where at most 1
-  // trailing word was missed; medium/long ayahs MUST reach the end or stop
-  // cleanly at a mid-ayah clause checkpoint.
-  final coveredShortAyah = phCount > 0 &&
-      phCount <= 5 &&
-      !isUnmatchedSpeech &&
-      remainingWords > 0 &&
-      wordsCoveredInTake >= remainingWords - 1 &&
-      wordsCoveredInTake >= 1;
 
   if (isEarlierAyah) {
     return (action: 'flush_rabt', targetSilenceMs: 1100, useMidEnd: false, midEndOffset: 0);
@@ -3614,31 +3606,62 @@ class ReciteController extends ChangeNotifier {
   if (reachedEnd) {
     return (action: 'full', targetSilenceMs: pauseTargetMs, useMidEnd: false, midEndOffset: 0);
   }
-  if (coveredShortAyah) {
-    return (
-      action: 'full',
-      targetSilenceMs: math.max(950, pauseTargetMs),
-      useMidEnd: false,
-      midEndOffset: 0,
-    );
-  }
 
-  if (!isUnmatchedSpeech && phCount >= 6 && !reachedEnd) {
-    final isLongAyah = phCount >= 14;
+  if (!isUnmatchedSpeech && phCount >= 3 && !reachedEnd) {
+    // 1. Fast mid-ayah mistake / hesitation stop: evaluate right through the
+    //    diverging word, lock all clean preceding words in green, and resume at it.
     if (wordsCoveredInTake >= 1 && trailingUnmatchedTokens >= 3) {
-      return (action: 'mid', targetSilenceMs: 1050, useMidEnd: true, midEndOffset: 1);
+      if (followedWordCount >= phCount - 1) {
+        return (action: 'full', targetSilenceMs: 780, useMidEnd: false, midEndOffset: 0);
+      }
+      return (action: 'mid', targetSilenceMs: 780, useMidEnd: true, midEndOffset: 1);
     }
-    if (longAyahCheckpoints && isLongAyah) {
-      if (wordsCoveredInTake >= 3 && isClauseOrWaqf) {
-        return (action: 'mid', targetSilenceMs: 780, useMidEnd: true, midEndOffset: 0);
+
+    // 2. Short ayah where the learner likely spoke a mispronounced final word
+    //    (trailing unmatched tokens present): run full-ayah evaluation.
+    if (phCount <= 5 &&
+        remainingWords > 0 &&
+        wordsCoveredInTake >= remainingWords - 1 &&
+        wordsCoveredInTake >= 1 &&
+        trailingUnmatchedTokens >= 1) {
+      return (
+        action: 'full',
+        targetSilenceMs: math.max(900, pauseTargetMs),
+        useMidEnd: false,
+        midEndOffset: 0,
+      );
+    }
+
+    // 3. Fine-grained word / short-phrase checkpoints when enabled.
+    if (longAyahCheckpoints) {
+      if (wordsCoveredInTake >= 1 && isClauseOrWaqf) {
+        return (
+          action: 'mid',
+          targetSilenceMs: math.max(780, pauseTargetMs),
+          useMidEnd: true,
+          midEndOffset: 0,
+        );
       }
-      if (wordsCoveredInTake >= 5 && lastMatchedStoppable) {
-        return (action: 'mid', targetSilenceMs: 1050, useMidEnd: true, midEndOffset: 0);
+      if (wordsCoveredInTake >= 2 && lastMatchedStoppable) {
+        return (
+          action: 'mid',
+          targetSilenceMs: math.max(760, pauseTargetMs + 180),
+          useMidEnd: true,
+          midEndOffset: 0,
+        );
       }
-    } else if (wordsCoveredInTake >= 2 && lastMatchedStoppable) {
+      if (wordsCoveredInTake == 1 && lastMatchedStoppable && remainingWords >= 2) {
+        return (
+          action: 'mid',
+          targetSilenceMs: math.max(950, pauseTargetMs + 350),
+          useMidEnd: true,
+          midEndOffset: 0,
+        );
+      }
+    } else if (phCount >= 6 && wordsCoveredInTake >= 3 && lastMatchedStoppable) {
       return (
         action: 'mid',
-        targetSilenceMs: isClauseOrWaqf ? 850 : 1150,
+        targetSilenceMs: isClauseOrWaqf ? 850 : 1100,
         useMidEnd: true,
         midEndOffset: 0,
       );

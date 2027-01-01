@@ -1849,26 +1849,6 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                   style: AtlasTypography.cardTitle(p.textPrimary).copyWith(fontSize: 16.5),
                 ),
                 const SizedBox(height: 14),
-                if (!_ctrl.isSelfReciteMode) ...[
-                  Text('نوع الفحص', style: AtlasTypography.caption(p.textSecondary)),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      for (final m in ReciteMode.values)
-                        Expanded(
-                          child: Padding(
-                            padding: EdgeInsets.only(left: m == ReciteMode.free ? 0 : 6),
-                            child: _optionButton(
-                              m.labelAr,
-                              _ctrl.mode == m,
-                              () => _ctrl.setMode(m),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                ],
                 Text('عرض التسميع', style: AtlasTypography.caption(p.textSecondary)),
                 const SizedBox(height: 6),
                 Row(
@@ -1919,44 +1899,23 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                   ],
                 ),
                 if (!_ctrl.isSelfReciteMode) ...[
-                  if (_ctrl.mode != ReciteMode.free) ...[
-                    const SizedBox(height: 14),
-                    Text('حساسية الفحص', style: AtlasTypography.caption(p.textSecondary)),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        _chip('متشدّد', _ctrl.tajweedPreset == 'strict',
-                            () => _ctrl.setTajweedPreset('strict')),
-                        _chip('متوازن', _ctrl.tajweedPreset == 'balanced',
-                            () => _ctrl.setTajweedPreset('balanced')),
-                        _chip('حسّاس', _ctrl.tajweedPreset == 'sensitive',
-                            () => _ctrl.setTajweedPreset('sensitive')),
-                      ],
-                    ),
-                  ],
                   const SizedBox(height: 14),
-                  Text('أسلوب التقدّم', style: AtlasTypography.caption(p.textSecondary)),
+                  Text('حساسية الفحص', style: AtlasTypography.caption(p.textSecondary)),
                   const SizedBox(height: 6),
-                  Row(
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
                     children: [
-                      Expanded(
-                        child: _optionButton(
-                          'توقّف عند الخطأ',
-                          _ctrl.flow == ReciteFlow.pauseOnNote,
-                          () => _ctrl.setFlow(ReciteFlow.pauseOnNote),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _optionButton(
-                          'تدفّق مستمر',
-                          _ctrl.flow == ReciteFlow.smooth,
-                          () => _ctrl.setFlow(ReciteFlow.smooth),
-                        ),
-                      ),
+                      _chip('دقّة عالية (أقل أخطاء وهمية)', _ctrl.tajweedPreset == 'strict',
+                          () => _ctrl.setTajweedPreset('strict')),
+                      _chip('متوازن', _ctrl.tajweedPreset == 'balanced',
+                          () => _ctrl.setTajweedPreset('balanced')),
                     ],
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    '«دقّة عالية» هو الإعداد الموصى به لتقليل التنبيهات الوهمية على صوت الهاتف.',
+                    style: AtlasTypography.caption(p.textMuted),
                   ),
                   const SizedBox(height: 14),
                   Text('سرعة الفحص بعد التوقّف', style: AtlasTypography.caption(p.textSecondary)),
@@ -1969,16 +1928,6 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                         _chip(r.labelAr, _ctrl.rhythm == r, () => _ctrl.setRhythm(r)),
                     ],
                   ),
-                  if (_ctrl.mode == ReciteMode.tajweed) ...[
-                    const SizedBox(height: 8),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('فحص القلقلة (تجريبي)',
-                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                      value: _ctrl.optInQalqalah,
-                      onChanged: _ctrl.setOptInQalqalah,
-                    ),
-                  ],
                   const Divider(height: 22),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -2000,9 +1949,9 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('فحص وقفات الآيات الطويلة',
+                    title: const Text('تثبيت تلقائي عند الوقف (كلمة بكلمة)',
                         style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
-                    subtitle: const Text('يتحقّق تلقائيًا عند وقفات التنفّس دون انتظار نهاية الآية',
+                    subtitle: const Text('يثبّت الكلمات الصحيحة فورًا عند التوقّف دون إعادة الآية من البداية',
                         style: TextStyle(fontSize: 11)),
                     value: _ctrl.longAyahCheckpoints,
                     onChanged: _ctrl.setLongAyahCheckpoints,

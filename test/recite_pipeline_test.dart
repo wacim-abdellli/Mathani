@@ -854,8 +854,26 @@ void main() {
       expect(plan.targetSilenceMs, 780);
     });
 
-    test('short <= 5 word ayah with 4/5 words allows full check', () {
-      final plan = resolveEndpointDecision(
+    test('short <= 5 word ayah with trailing unmatched word triggers full check; clean pause checkpoints mid', () {
+      final fullPlan = resolveEndpointDecision(
+        pauseTargetMs: 380,
+        phCount: 4,
+        startPh: 0,
+        followedWordCount: 3,
+        reachedEnd: false,
+        isUnmatchedSpeech: false,
+        isNoise: false,
+        isEarlierAyah: false,
+        isUnmatched: false,
+        isStrayGarbage: false,
+        trailingUnmatchedTokens: 2,
+        lastMatchedStoppable: true,
+        isClauseOrWaqf: false,
+        longAyahCheckpoints: true,
+      );
+      expect(fullPlan.action, 'full');
+
+      final midPlan = resolveEndpointDecision(
         pauseTargetMs: 380,
         phCount: 4,
         startPh: 0,
@@ -871,7 +889,112 @@ void main() {
         isClauseOrWaqf: false,
         longAyahCheckpoints: true,
       );
-      expect(plan.action, 'full');
+      expect(midPlan.action, 'mid');
+      expect(midPlan.useMidEnd, isTrue);
+      expect(midPlan.midEndOffset, 0);
+    });
+
+    test('fine-grained 1-word, 2-word, and fast mid-ayah mistake checkpoints lock clean prefix cleanly', () {
+      final oneWordPause = resolveEndpointDecision(
+        pauseTargetMs: 380,
+        phCount: 8,
+        startPh: 0,
+        followedWordCount: 1,
+        reachedEnd: false,
+        isUnmatchedSpeech: false,
+        isNoise: false,
+        isEarlierAyah: false,
+        isUnmatched: false,
+        isStrayGarbage: false,
+        trailingUnmatchedTokens: 0,
+        lastMatchedStoppable: true,
+        isClauseOrWaqf: false,
+        longAyahCheckpoints: true,
+      );
+      expect(oneWordPause.action, 'mid');
+      expect(oneWordPause.useMidEnd, isTrue);
+      expect(oneWordPause.midEndOffset, 0);
+
+      final twoWordPause = resolveEndpointDecision(
+        pauseTargetMs: 380,
+        phCount: 6,
+        startPh: 0,
+        followedWordCount: 2,
+        reachedEnd: false,
+        isUnmatchedSpeech: false,
+        isNoise: false,
+        isEarlierAyah: false,
+        isUnmatched: false,
+        isStrayGarbage: false,
+        trailingUnmatchedTokens: 0,
+        lastMatchedStoppable: true,
+        isClauseOrWaqf: false,
+        longAyahCheckpoints: true,
+      );
+      expect(twoWordPause.action, 'mid');
+      expect(twoWordPause.useMidEnd, isTrue);
+      expect(twoWordPause.midEndOffset, 0);
+
+      final fastMistakeStop = resolveEndpointDecision(
+        pauseTargetMs: 380,
+        phCount: 10,
+        startPh: 2,
+        followedWordCount: 4,
+        reachedEnd: false,
+        isUnmatchedSpeech: false,
+        isNoise: false,
+        isEarlierAyah: false,
+        isUnmatched: false,
+        isStrayGarbage: false,
+        trailingUnmatchedTokens: 3,
+        lastMatchedStoppable: true,
+        isClauseOrWaqf: false,
+        longAyahCheckpoints: true,
+      );
+      expect(fastMistakeStop.action, 'mid');
+      expect(fastMistakeStop.useMidEnd, isTrue);
+      expect(fastMistakeStop.midEndOffset, 1);
+      expect(fastMistakeStop.targetSilenceMs, 780);
+    });
+
+    test('ReciteController defaults to strict memorization pauseOnNote and clamps sensitive preset', () {
+      final vm = AppViewModel(
+        canonicalService: _TestCanonicalService(),
+        audioService: _TestAudioService(),
+        storageService: InMemoryLocalStorageService(),
+      );
+      final spec = SurahTreeSpec(
+        surahNumber: 1,
+        nameAr: 'الفاتحة',
+        subtitleAr: '',
+        centralThemeAr: '',
+        hafsCount: 1,
+        warshCount: 1,
+        branches: const [],
+      );
+      final ctrl = ReciteController(
+        vm: vm,
+        specOverride: spec,
+        versesOverride: const [
+          CanonicalVerse(
+            verseUid: '1:1',
+            editionId: kHafsEditionId,
+            surahNumber: 1,
+            verseNumber: 1,
+            textUthmani: 'بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ',
+            searchNormalized: 'بسم الله',
+            sha256VerseHash: 'h1',
+          ),
+        ],
+      );
+      expect(ctrl.mode, ReciteMode.memorization);
+      expect(ctrl.flow, ReciteFlow.pauseOnNote);
+      expect(ctrl.tajweedPreset, 'strict');
+      ctrl.setTajweedPreset('sensitive');
+      expect(ctrl.tajweedPreset, 'strict');
+      ctrl.setTajweedPreset('balanced');
+      expect(ctrl.tajweedPreset, 'balanced');
+      ctrl.dispose();
     });
 
     test('mid-ayah Rabt lead-in (-2 words) auto-backtracks effectiveStartWordIdx', () {
