@@ -1293,13 +1293,8 @@ class ReciteController extends ChangeNotifier {
       _allVerses = loadedVerses;
       _customStartVerse = loadedVerses.first.verseNumber;
       _customEndVerse = loadedVerses.last.verseNumber;
-      if (loadedVerses.length > 15 && _currentSpec.branches.isNotEmpty) {
-        _scopeKind = ReciteScopeKind.branch;
-        _selectedBranchIdx = 0;
-      } else {
-        _scopeKind = ReciteScopeKind.fullSurah;
-        _selectedBranchIdx = null;
-      }
+      _scopeKind = ReciteScopeKind.fullSurah;
+      _selectedBranchIdx = null;
       _resetStateFields();
       _restoreResumePoint();
       await _rebuildPlaceFollower();
@@ -1927,9 +1922,12 @@ class ReciteController extends ChangeNotifier {
     final epoch = ++_takeEpoch;
     _endpointTimer?.cancel();
     _endpointTimer = null;
-    _hpFilter.reset();
+    final hasSeeds = seedSamples != null && seedSamples.isNotEmpty;
+    if (!hasSeeds) {
+      _hpFilter.reset();
+    }
     _pushBatcher.reset();
-    if (seedSamples != null && seedSamples.isNotEmpty) {
+    if (hasSeeds) {
       _speechGate.openImmediately();
     } else {
       _speechGate.reset(muteFor: muteFor);
@@ -2895,9 +2893,13 @@ class ReciteController extends ChangeNotifier {
         final queued = List<Int16List>.from(_handoffQueue);
         _handoffQueue.clear();
         _takeBuf.clear();
+        final speechQueued = filterHandoffSpeechChunks(
+          queued,
+          speechThreshold: _audioMonitor.adaptiveOnsetThreshold,
+        );
         final seeds = <Int16List>[
           if (nextCarryPcm != null && nextCarryPcm.isNotEmpty) nextCarryPcm,
-          ...queued,
+          ...speechQueued,
         ];
 
         _isFirstAyahOfTake = false;
@@ -2919,7 +2921,7 @@ class ReciteController extends ChangeNotifier {
         _resetStuckTimer();
         _safeNotify();
 
-        await _openFreshPushSession(seedSamples: seeds);
+        await _openFreshPushSession(seedSamples: seeds.isEmpty ? null : seeds);
 
         // Pure-Dart isolates only (WAV encode + calibrated eval) — zero native session calls!
         unawaited(_settleResultInBackground(
@@ -3017,9 +3019,13 @@ class ReciteController extends ChangeNotifier {
           final queued = List<Int16List>.from(_handoffQueue);
           _handoffQueue.clear();
           _takeBuf.clear();
+          final speechQueued = filterHandoffSpeechChunks(
+            queued,
+            speechThreshold: _audioMonitor.adaptiveOnsetThreshold,
+          );
           _isEvaluating = false;
           _resetStuckTimer();
-          await _openFreshPushSession(seedSamples: queued);
+          await _openFreshPushSession(seedSamples: speechQueued.isEmpty ? null : speechQueued);
           _safeNotify();
         } else {
           _finishStopped();
@@ -3114,15 +3120,19 @@ class ReciteController extends ChangeNotifier {
         final queued = List<Int16List>.from(_handoffQueue);
         _handoffQueue.clear();
         _takeBuf.clear();
+        final speechQueued = filterHandoffSpeechChunks(
+          queued,
+          speechThreshold: _audioMonitor.adaptiveOnsetThreshold,
+        );
         final seeds = <Int16List>[
           if (nextCarryPcm != null && nextCarryPcm.isNotEmpty) nextCarryPcm,
-          ...queued,
+          ...speechQueued,
         ];
         _isEvaluating = false;
         _evalProgress = 0.0;
         _evalStageLabelAr = '';
         _resetStuckTimer();
-        await _openFreshPushSession(seedSamples: seeds);
+        await _openFreshPushSession(seedSamples: seeds.isEmpty ? null : seeds);
         _safeNotify();
       } else {
         _finishStopped();
@@ -3705,6 +3715,39 @@ class ReciteController extends ChangeNotifier {
     return (action: 'flush_noise', targetSilenceMs: 2200, useMidEnd: false, midEndOffset: 0);
   }
   return (action: null, targetSilenceMs: pauseTargetMs, useMidEnd: false, midEndOffset: 0);
+}
+
+/// Filters PCM chunks queued during evaluation so pure-silence gaps keep
+/// [PreRollSpeechGate] closed instead of bypassing it on Ayah 2+ and after
+/// mid-ayah checkpoints. When speech starts during evaluation, preserves up to
+/// [preRollMs] of preceding context chunks before the first speech chunk.
+List<Int16List> filterHandoffSpeechChunks(
+  List<Int16List> queued, {
+  required double speechThreshold,
+  int preRollMs = 560,
+  int sampleRate = TajweedFormerService.pcmSampleRate,
+}) {
+  if (queued.isEmpty) return const [];
+  int? firstSpeechIdx;
+  for (var i = 0; i < queued.length; i++) {
+    final chunk = queued[i];
+    if (chunk.isEmpty) continue;
+    if (ContinuousPcmMic.computeNormalizedLevel(chunk) >= speechThreshold) {
+      firstSpeechIdx = i;
+      break;
+    }
+  }
+  if (firstSpeechIdx == null) return const [];
+  final maxPreRollSamples = (preRollMs * sampleRate) ~/ 1000;
+  var accSamples = 0;
+  var startIdx = firstSpeechIdx;
+  for (var i = firstSpeechIdx - 1; i >= 0; i--) {
+    final len = queued[i].length;
+    if (accSamples + len > maxPreRollSamples) break;
+    accSamples += len;
+    startIdx = i;
+  }
+  return queued.sublist(startIdx);
 }
 
 /// Identifies 0-based global phonetic word indices where an internal breath

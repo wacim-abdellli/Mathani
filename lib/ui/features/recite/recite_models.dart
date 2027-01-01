@@ -908,10 +908,11 @@ List<AyahFlagInfo> buildCalibratedAyahFlags({
         if (q.flagged[maddPreset] != true) continue;
         final wIdx = q.unitIndex < eval.pathWord.length ? eval.pathWord[q.unitIndex] : 0;
         if (waslBoundary && wIdx == lastWordIdx) continue;
-        final dIdx = TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
+        final dIdx = QuranWordAligner.mapPhoneticWord(
           wIdx,
-          phoneticCount,
-          displayWordCount,
+          alignment: phoneticToDisplayMap,
+          phoneticCount: phoneticCount,
+          displayCount: displayWordCount,
         );
         flagsByDisplayWord.putIfAbsent(
           dIdx,
@@ -940,10 +941,11 @@ List<AyahFlagInfo> buildCalibratedAyahFlags({
   for (final af in auditFlags) {
     if (af.kind == MultiHeadFlagKind.wrongAyah) continue;
     if (waslBoundary && af.wordIndex == lastWordIdx) continue;
-    final dIdx = TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
+    final dIdx = QuranWordAligner.mapPhoneticWord(
       af.wordIndex,
-      phoneticCount,
-      displayWordCount,
+      alignment: phoneticToDisplayMap,
+      phoneticCount: phoneticCount,
+      displayCount: displayWordCount,
     );
     if (af.kind == MultiHeadFlagKind.wordSub) {
       final expAr = af.expectedUnits.isNotEmpty

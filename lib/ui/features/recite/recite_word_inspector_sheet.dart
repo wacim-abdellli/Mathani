@@ -415,7 +415,6 @@ class _WordInspectorBody extends StatelessWidget {
   }
 }
 
-/// Visual 3-segment Madd Harakat Meter (`٢ | ٤ | ٦`).
 class _HeardVsExpectedBox extends StatelessWidget {
   const _HeardVsExpectedBox({
     required this.p,
@@ -489,6 +488,7 @@ class _HeardVsExpectedBox extends StatelessWidget {
   }
 }
 
+/// Visual 3-segment Madd Harakat Meter (`٢ | ٤ | ٦`).
 class _MaddHarakatGauge extends StatelessWidget {
   const _MaddHarakatGauge({
     required this.p,

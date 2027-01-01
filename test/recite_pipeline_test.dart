@@ -25,13 +25,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:quranlab_tajweedformer/quranlab_tajweedformer.dart';
 
 class _TestCanonicalService implements CanonicalAssetService {
-  _TestCanonicalService({this.locatorRecords = const []});
+  _TestCanonicalService({
+    this.locatorRecords = const [],
+    this.surahVersesByNumber = const {},
+  });
   final List<({int surah, int ayah, String text})> locatorRecords;
+  final Map<int, List<CanonicalVerse>> surahVersesByNumber;
 
   @override
   Future<List<SurahCatalogEntry>> loadSurahCatalog() async => const [];
   @override
-  Future<List<CanonicalVerse>> loadSurahVerses(String editionId, int surahNumber) async => const [];
+  Future<List<CanonicalVerse>> loadSurahVerses(String editionId, int surahNumber) async =>
+      surahVersesByNumber[surahNumber] ?? const [];
   @override
   Future<List<CanonicalVerse>> searchVerses(String editionId, String normalizedQuery, {int limit = 30}) async => const [];
   @override
@@ -1628,6 +1633,166 @@ void main() {
         expect(RegExp(r'[A-Za-z]').hasMatch(pair.expectedCueAr!), isFalse);
         expect(RegExp(r'[A-Za-z]').hasMatch(pair.heardCueAr!), isFalse);
       }
+    });
+  });
+
+  group('Hard audit regressions — handoff gate, Pass-4 alignment & switchSurah scope', () {
+    test('filterHandoffSpeechChunks stays empty on pure silence and keeps <=560ms pre-roll on speech', () {
+      // 32 ms chunk = 512 samples at 16 kHz
+      final silent = Int16List(512);
+      final voiced = Int16List.fromList(List<int>.filled(512, 3200)); // ~0.60 normalized
+
+      expect(
+        filterHandoffSpeechChunks(List<Int16List>.filled(10, silent), speechThreshold: 0.024),
+        isEmpty,
+      );
+
+      final queued = <Int16List>[
+        ...List<Int16List>.filled(25, silent), // 800 ms silence
+        voiced,
+        voiced,
+      ];
+      final filtered = filterHandoffSpeechChunks(queued, speechThreshold: 0.024, preRollMs: 560);
+      // 560 ms / 32 ms = 17.5 -> at most 17 pre-roll chunks + 2 voiced chunks = 19 chunks
+      expect(filtered.length, 19);
+      expect(ContinuousPcmMic.computeNormalizedLevel(filtered[17]), greaterThanOrEqualTo(0.024));
+
+      // Immediate speech starts from index 0
+      final immediate = filterHandoffSpeechChunks([voiced, silent], speechThreshold: 0.024);
+      expect(immediate.length, 2);
+    });
+
+    test('buildCalibratedAyahFlags Pass 4 maps word_sub and word_del via phoneticToDisplayMap', () {
+      const dummyResult = EngineResult(
+        path: [25, 31, 26, 31],
+        pathWord: [0, 1, 2, 3],
+        sites: [],
+        words: [],
+        spans: [],
+        shortVowelMedianFrames: 0,
+        maddItems: [],
+        qalqalahItems: [],
+        geminationItems: [],
+        mustFlag: {},
+        activePreset: 'strict',
+        multiHeadAudit: MultiHeadAuditResult(
+          calibrationSha256: 'sha',
+          context: 'c24_l256',
+          profileActive: true,
+          ayahGaps: {},
+          wordMetrics: [],
+          siteConfirmMetrics: [],
+          flags: [
+            MultiHeadFlag(
+              kind: MultiHeadFlagKind.wordSub,
+              wordIndex: 1,
+              unitIndex: 1,
+              siteClass: 'word_sub',
+              score: 3.5,
+              expectedUnits: [25, 31],
+              heardUnits: [2, 31],
+            ),
+            MultiHeadFlag(
+              kind: MultiHeadFlagKind.wordDel,
+              wordIndex: 2,
+              unitIndex: 2,
+              siteClass: 'word_del',
+              score: -4.2,
+              expectedUnits: [26, 31],
+              heardUnits: [],
+            ),
+          ],
+        ),
+      );
+      // Non-proportional map: ph 1 -> disp 0 (NOT proportional 1), ph 2 -> disp 2 (NOT 1).
+      final flags = buildCalibratedAyahFlags(
+        eval: dummyResult,
+        mode: ReciteMode.memorization,
+        preset: 'strict',
+        optInQalqalah: false,
+        waslBoundary: false,
+        phoneticCount: 4,
+        displayWordCount: 3,
+        phoneticToDisplayMap: const [0, 0, 2, 2],
+      );
+      expect(flags.length, 2);
+      expect(flags.firstWhere((f) => f.siteClass == 'word_sub').displayWordIndex, 0);
+      expect(flags.firstWhere((f) => f.siteClass == 'word_del').displayWordIndex, 2);
+    });
+
+    test('switchSurah always defaults to fullSurah even on >15-verse Surah', () async {
+      final targetVerses = [
+        for (var i = 1; i <= 20; i++)
+          CanonicalVerse(
+            verseUid: '80:$i',
+            editionId: kHafsEditionId,
+            surahNumber: 80,
+            verseNumber: i,
+            textUthmani: 'عَبَسَ وَتَوَلَّىٰٓ',
+            searchNormalized: 'عبس وتولى',
+            sha256VerseHash: 'h$i',
+          ),
+      ];
+      final vm = AppViewModel(
+        canonicalService: _TestCanonicalService(
+          surahVersesByNumber: {80: targetVerses},
+        ),
+        audioService: _TestAudioService(),
+        storageService: InMemoryLocalStorageService(),
+      );
+      final initSpec = SurahTreeSpec(
+        surahNumber: 112,
+        nameAr: 'سورة الإخلاص',
+        subtitleAr: '',
+        centralThemeAr: '',
+        hafsCount: 4,
+        warshCount: 4,
+        branches: const [
+          TreeBranch(
+            branchId: 'b1',
+            titleAr: 'مقطع 1',
+            hintAr: '',
+            colorKey: ThematicColorKey.deepGold,
+            headerCue: AyahCueKind.emphasisCheck,
+            hafsRange: (1, 4),
+            warshRange: (1, 4),
+            blocks: [],
+          ),
+        ],
+      );
+      final initVerses = [
+        for (var i = 1; i <= 4; i++)
+          CanonicalVerse(
+            verseUid: '112:$i',
+            editionId: kHafsEditionId,
+            surahNumber: 112,
+            verseNumber: i,
+            textUthmani: 'قُلْ هُوَ اللَّهُ أَحَدٌ',
+            searchNormalized: 'قل هو الله احد',
+            sha256VerseHash: 's112_$i',
+          ),
+      ];
+      final ctrl = ReciteController(
+        vm: vm,
+        initialBranchIndex: 0,
+        specOverride: initSpec,
+        versesOverride: initVerses,
+      );
+      expect(ctrl.scopeKind, ReciteScopeKind.branch);
+      await ctrl.switchSurah(const SurahCatalogEntry(
+        surahNumber: 80,
+        nameAr: 'سورة عبس',
+        nameEn: 'Abasa',
+        revelationPlace: 'makki',
+        hafsCount: 20,
+        warshCount: 20,
+        juzStart: 30,
+        pageStart: 585,
+      ));
+      expect(ctrl.scopeKind, ReciteScopeKind.fullSurah);
+      expect(ctrl.selectedBranchIdx, isNull);
+      expect(ctrl.activeVerses.length, 20);
+      ctrl.dispose();
     });
   });
 }

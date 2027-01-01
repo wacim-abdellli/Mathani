@@ -1556,7 +1556,7 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
                               'المطلوب:',
@@ -1567,33 +1567,41 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                               ),
                             ),
                             const SizedBox(width: 6),
-                            if (quranWord != null) ...[
-                              Text(
-                                quranWord,
+                            Expanded(
+                              child: Text.rich(
+                                TextSpan(
+                                  children: [
+                                    if (quranWord != null)
+                                      TextSpan(
+                                        text: quranWord,
+                                        style: TextStyle(
+                                          fontFamily: _ctrl.effectiveRiwaya.fontFamily,
+                                          fontSize: 15.0,
+                                          height: 1.35,
+                                          color: p.textPrimary,
+                                        ),
+                                      ),
+                                    if (quranWord != null && primaryFlag.expectedCueAr != null)
+                                      TextSpan(
+                                        text: ' • ',
+                                        style: TextStyle(fontSize: 10.6, color: p.textMuted),
+                                      ),
+                                    if (primaryFlag.expectedCueAr != null)
+                                      TextSpan(
+                                        text: primaryFlag.expectedCueAr!,
+                                        style: TextStyle(
+                                          fontSize: 11.2,
+                                          fontWeight: FontWeight.w700,
+                                          color: p.textPrimary,
+                                        ),
+                                      ),
+                                  ],
+                                ),
                                 textDirection: TextDirection.rtl,
-                                style: TextStyle(
-                                  fontFamily: _ctrl.effectiveRiwaya.fontFamily,
-                                  fontSize: 15.0,
-                                  height: 1.35,
-                                  color: p.textPrimary,
-                                ),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
                               ),
-                              if (primaryFlag.expectedCueAr != null)
-                                Text(' • ', style: TextStyle(fontSize: 10.6, color: p.textMuted)),
-                            ],
-                            if (primaryFlag.expectedCueAr != null)
-                              Expanded(
-                                child: Text(
-                                  primaryFlag.expectedCueAr!,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 11.2,
-                                    fontWeight: FontWeight.w700,
-                                    color: p.textPrimary,
-                                  ),
-                                ),
-                              ),
+                            ),
                           ],
                         ),
                         const SizedBox(height: 2),
@@ -2313,7 +2321,7 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                         padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),
                         children: [
                           _scopeCard(
-                            badge: '✦',
+                            badge: 'أي',
                             title: 'اقرأ من أي موضع (تعرّف تلقائي)',
                             subtitle: 'ابدأ التلاوة من أي آية في القرآن وسأنتقل إليها تلقائيًا',
                             selected: _ctrl.isReciteAnywhereWaiting,
