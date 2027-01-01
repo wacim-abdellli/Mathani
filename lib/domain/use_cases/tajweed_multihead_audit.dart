@@ -259,6 +259,7 @@ class TajweedMultiHeadAudit {
     bool foldWordBarId = false,
     bool computeSiteConfirm = false,
     bool isSubSpan = false,
+    EnginePreparedHeads? preparedHeads,
   }) {
     final path = baseResult.path;
     final pathWord = baseResult.pathWord;
@@ -297,16 +298,21 @@ class TajweedMultiHeadAudit {
     final rawId = heads['id_log_probs'];
 
     final prepared = <String, ({Float64List vals, int frames, int classes, _HeadFb fb})>{};
-    void addHead(String name, EngineHeadMatrix? raw, bool foldBar) {
+    void addHead(String name, EngineHeadMatrix? raw, bool foldBar, {Float64List? cached}) {
       if (raw == null || raw.frames <= 0) return;
-      final vals = prepareHead(raw, foldWordBar: foldBar);
+      final vals = cached ?? prepareHead(raw, foldWordBar: foldBar);
       final fb = _HeadFb.build(vals, raw.frames, raw.classes, path);
       prepared[name] = (vals: vals, frames: raw.frames, classes: raw.classes, fb: fb);
     }
 
-    addHead('log_probs', rawLogProbs, false);
-    addHead('inter1_log_probs', rawInter1, true);
-    addHead('inter4_log_probs', rawInter4, foldWordBarInter4);
+    addHead('log_probs', rawLogProbs, false, cached: preparedHeads?.logProbs);
+    addHead('inter1_log_probs', rawInter1, true, cached: preparedHeads?.inter1Folded);
+    addHead(
+      'inter4_log_probs',
+      rawInter4,
+      foldWordBarInter4,
+      cached: foldWordBarInter4 ? null : preparedHeads?.inter4,
+    );
     if (computeSiteConfirm && rawId != null) {
       addHead('id_log_probs', rawId, foldWordBarId);
     }

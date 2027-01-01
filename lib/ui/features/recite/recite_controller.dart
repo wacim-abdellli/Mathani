@@ -404,6 +404,7 @@ class ReciteController extends ChangeNotifier {
     _pausedOnNote = _resultsByVerse[activeVerse?.verseNumber]?.isActiveNote == true;
     _calmHintAr = 'متابعة من الآية ${formatNum(savedVerse)} — اضغط الميكروفون للبدء';
     if (_showTajweedGuide) unawaited(_loadTajweedGuideForActive());
+    unawaited(_ensureActivePlaceWindow());
     _safeNotify();
   }
 
@@ -637,22 +638,37 @@ class ReciteController extends ChangeNotifier {
     final list = activeVerses;
     final pf = await _tf.buildPlaceFollower(
       surahNumber: _currentSpec.surahNumber,
+      focusIndex: _activeIdx,
       verses: [
         for (final v in list)
           (verseNumber: v.verseNumber, displayWordCount: displayWordsFor(v).length),
       ],
     );
     _placeFollower = pf;
-    if (pf != null) {
-      final count = math.min(list.length, pf.ayahs.length);
-      for (var i = 0; i < count; i++) {
-        final v = list[i];
-        _wordAlignCache[v.verseNumber] = QuranWordAligner.align(
-          displayWords: displayWordsFor(v),
-          phoneticWords: [for (final w in pf.ayahs[i].words) w.primaryUnits],
-        );
-      }
+    _populateWordAlignCache(list, pf);
+  }
+
+  void _populateWordAlignCache(List<CanonicalVerse> list, TajweedPlaceFollower? pf) {
+    if (pf == null) return;
+    final count = math.min(list.length, pf.ayahs.length);
+    for (var i = 0; i < count; i++) {
+      final words = pf.ayahs[i].words;
+      if (words.isEmpty) continue;
+      final v = list[i];
+      if (_wordAlignCache.containsKey(v.verseNumber)) continue;
+      _wordAlignCache[v.verseNumber] = QuranWordAligner.align(
+        displayWords: displayWordsFor(v),
+        phoneticWords: [for (final w in words) w.primaryUnits],
+      );
     }
+  }
+
+  Future<void> _ensureActivePlaceWindow() async {
+    final pf = _placeFollower;
+    if (pf == null || _disposed) return;
+    await _tf.ensurePlaceWindowLoaded(pf, centerIdx: _activeIdx);
+    if (_disposed || _placeFollower != pf) return;
+    _populateWordAlignCache(activeVerses, pf);
   }
 
   // ---- Preferences ----
@@ -1287,6 +1303,7 @@ class ReciteController extends ChangeNotifier {
     _calmHintAr = null;
     _saveResumePoint();
     if (_showTajweedGuide) unawaited(_loadTajweedGuideForActive());
+    unawaited(_ensureActivePlaceWindow());
     _safeNotify();
   }
 
@@ -2577,6 +2594,11 @@ class ReciteController extends ChangeNotifier {
 
     // Choose exact start of the clean ayah audio (after leading chatter, clean
     // restart from word 0, Ta'awwudh/Basmalah, or long leading silence).
+    final hasSpokenPrefixCut = (_ayahStartMs != null && _ayahStartMs! > 150) ||
+        (_restartStartMs != null && _restartStartMs! > 150) ||
+        (_openingEndMs != null && _openingEndMs! > 150);
+    final needsAcousticReRun = wasWasl || hasSpokenPrefixCut;
+
     var startMs = 0;
     if (_ayahStartMs != null && _ayahStartMs! > 150) {
       startMs = (_ayahStartMs! - 120).clamp(0, _takeBuf.totalMs);
@@ -2589,9 +2611,13 @@ class ReciteController extends ChangeNotifier {
     }
 
     // Snapshot pure single-ayah PCM slice (for own-voice WAV replay AND sliced eval).
+    // When `startMs > 0` is pure leading silence (`!needsAcousticReRun`), keep the
+    // live streaming session and slice head matrices in RAM in < 0.1 ms instead of
+    // re-running the entire neural network!
     Int16List? evalSlicePcm;
     Int16List? replayPcm;
     Int16List? nextCarryPcm;
+    final trimLeadingMs = (!needsAcousticReRun && startMs > 0) ? startMs : 0;
     if (!_isUsingSampleClip) {
       if (wasWasl) {
         final endMs = (waslSplitMs + 40).clamp(startMs, _takeBuf.totalMs);
@@ -2601,7 +2627,7 @@ class ReciteController extends ChangeNotifier {
         nextCarryPcm = _takeBuf.sliceMs(startMs: carryStartMs);
       } else {
         replayPcm = _takeBuf.sliceMs(startMs: startMs);
-        if (startMs > 0) {
+        if (needsAcousticReRun && startMs > 0) {
           evalSlicePcm = replayPcm;
         }
       }
@@ -2792,6 +2818,7 @@ class ReciteController extends ChangeNotifier {
           reportSession: reportSession,
           startWordIdx: effectiveStartWordIdx,
           endWordIdx: effectiveEndWordIdx,
+          trimLeadingMs: trimLeadingMs,
         ));
         return;
       }
@@ -2817,18 +2844,16 @@ class ReciteController extends ChangeNotifier {
         wavBytes: wavBytes,
         startWordIdx: effectiveStartWordIdx,
         endWordIdx: effectiveEndWordIdx,
+        trimLeadingMs: trimLeadingMs,
       );
       evalSw.stop();
       totalSw.stop();
+      evalVisualSw.stop();
       _setEvalStage(1.0, 'اكتمل التحقّق');
-      final remainingVisualMs = 260 - evalVisualSw.elapsedMilliseconds;
-      if (remainingVisualMs > 0) {
-        await Future<void>.delayed(Duration(milliseconds: remainingVisualMs));
-      }
       debugPrint(
         '[TASMEE] v=${_currentSpec.surahNumber}:${verse.verseNumber} '
         'span=$effectiveStartWordIdx..${effectiveEndWordIdx ?? "end"} mid=$isMidAyahPhrase '
-        'ctx=${_tf.activeContext} finish=${finishSw.elapsedMilliseconds}ms '
+        'trim=${trimLeadingMs}ms ctx=${_tf.activeContext} finish=${finishSw.elapsedMilliseconds}ms '
         'wav=${wavSw.elapsedMilliseconds}ms eval=${evalSw.elapsedMilliseconds}ms '
         'total=${totalSw.elapsedMilliseconds}ms state=${takeResult.state.name} '
         'flags=${takeResult.flags.length}',
@@ -2953,6 +2978,7 @@ class ReciteController extends ChangeNotifier {
       if (hasNextAyah) {
         _activeIdx = verseIdx + 1;
         _saveResumePoint();
+        unawaited(_ensureActivePlaceWindow());
         if (_showTajweedGuide) unawaited(_loadTajweedGuideForActive());
       } else {
         await _mic.stop();
@@ -3006,6 +3032,7 @@ class ReciteController extends ChangeNotifier {
     required TajweedSession? reportSession,
     int startWordIdx = 0,
     int? endWordIdx,
+    int trimLeadingMs = 0,
   }) async {
     Uint8List? wavBytes;
     try {
@@ -3023,6 +3050,7 @@ class ReciteController extends ChangeNotifier {
         wavBytes: wavBytes,
         startWordIdx: startWordIdx,
         endWordIdx: endWordIdx,
+        trimLeadingMs: trimLeadingMs,
       );
       if (reportSession != null) {
         _tf.reportRecitedDeferred(
@@ -3063,6 +3091,7 @@ class ReciteController extends ChangeNotifier {
     required Uint8List? wavBytes,
     int startWordIdx = 0,
     int? endWordIdx,
+    int trimLeadingMs = 0,
   }) async {
     if (!canJudge) {
       return AyahTakeResult(
@@ -3101,6 +3130,7 @@ class ReciteController extends ChangeNotifier {
       startWordIdx: startWordIdx,
       endWordIdx: endWordIdx,
       internalPauseAfterWords: internalPauses,
+      trimLeadingMs: trimLeadingMs,
     );
     if (eval == null) {
       return AyahTakeResult(

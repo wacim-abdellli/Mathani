@@ -28,7 +28,9 @@ const String _kQuranLabKey = String.fromEnvironment('QURANLAB_KEY');
 
 Future<void> _initQuranLab() async {
   try {
-    await TajweedClient.create(_kQuranLabKey);
+    final client = await TajweedClient.create(_kQuranLabKey);
+    // Silently prefetch/verify model files at app launch so opening Tasmee'a is instant.
+    unawaited(client.prefetch().catchError((Object _) {}));
   } catch (e) {
     debugPrint('QuranLab init warning: $e');
   }

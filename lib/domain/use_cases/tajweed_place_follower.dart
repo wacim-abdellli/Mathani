@@ -808,6 +808,9 @@ class TajweedPlaceFollower {
     if (ayahs.isEmpty) return const PlaceTrackResult(status: PlaceStatus.waiting);
     final safeIdx = activeAyahIdx.clamp(0, ayahs.length - 1);
     final active = ayahs[safeIdx];
+    if (active.words.isEmpty) {
+      return const PlaceTrackResult(status: PlaceStatus.waiting);
+    }
 
     var foreignCount = 0;
     final flat = <_FlatToken>[];
@@ -1030,6 +1033,7 @@ class TajweedPlaceFollower {
       final scanEnd = math.min(ayahs.length, safeIdx + 12);
       for (var k = scanStart; k < scanEnd; k++) {
         if (k == safeIdx) continue;
+        if (ayahs[k].words.isEmpty) continue;
         final otherWords = _ayahWordLists(ayahs[k]);
         final otherRef = _buildRefStream(otherWords);
         final otherAl = _alignPrefix(flatForTracking, otherRef);

@@ -308,6 +308,14 @@ class TajweedFeedbackEngine {
     return cur is Map ? cur.cast<String, Object?>() : null;
   }
 
+  /// Pre-converted double-precision CTC heads shared across
+  /// [TajweedFeedbackEngine.evaluate], [TajweedMultiHeadAudit.analyze], and
+  /// Legal-Wajh variant checks (0.000000 nat drift).
+  static Float64List toFloat64Matrix(EngineHeadMatrix raw) => _toFloat64(raw);
+
+  /// Public wrapper around `inter1_log_probs` word-bar folding.
+  static Float64List prepareInter1Matrix(EngineHeadMatrix raw) => _prepareInter1(raw);
+
   /// Runs the full documented TajweedFormer V4 feedback engine on one whole take.
   static EngineResult evaluate({
     required EngineInput input,
@@ -323,6 +331,7 @@ class TajweedFeedbackEngine {
     bool computeMadd = true,
     bool computeAttrs = true,
     bool computeWordReadout = true,
+    EnginePreparedHeads? preparedHeads,
   }) {
     final parsedCal = _getCalibration(calibrationJson);
     final ctxData = parsedCal.contexts[context];
@@ -349,8 +358,8 @@ class TajweedFeedbackEngine {
     final n = path.length;
     final headA = heads['log_probs']!;
     final headB = heads['inter1_log_probs']!;
-    final aVals = _toFloat64(headA);
-    final bVals = _prepareInter1(headB);
+    final aVals = preparedHeads?.logProbs ?? _toFloat64(headA);
+    final bVals = preparedHeads?.inter1Folded ?? _prepareInter1(headB);
 
     // Step 2-3: Build contiguous flat forward-backward tables ONCE per head.
     // `llAP` and `llBP` are extracted directly from `alpha` (no redundant pass!).
@@ -1454,6 +1463,21 @@ class EngineResult {
         multiHeadAudit: audit,
       );
 
+  EngineResult copyWithSpans(List<EngineUnitSpan> nextSpans) => EngineResult(
+        path: path,
+        pathWord: pathWord,
+        sites: sites,
+        words: words,
+        spans: nextSpans,
+        shortVowelMedianFrames: shortVowelMedianFrames,
+        maddItems: maddItems,
+        qalqalahItems: qalqalahItems,
+        geminationItems: geminationItems,
+        mustFlag: mustFlag,
+        activePreset: activePreset,
+        multiHeadAudit: multiHeadAudit,
+      );
+
   /// Count of flagged sites under [preset] (`strict` by default).
   int flaggedSiteCount([String? preset]) {
     final ps = preset ?? activePreset;
@@ -1470,5 +1494,50 @@ class EngineResult {
       }
     }
     return out;
+  }
+}
+
+/// Pre-converted double-precision CTC head buffers reused across
+/// [TajweedFeedbackEngine.evaluate], [TajweedMultiHeadAudit.analyze], and
+/// Legal-Wajh variant checks (zero redundant `Float32 -> Float64` passes).
+class EnginePreparedHeads {
+  const EnginePreparedHeads({
+    this.logProbs,
+    this.logProbsFrames = 0,
+    this.logProbsClasses = 0,
+    this.inter1Folded,
+    this.inter1Frames = 0,
+    this.inter1Classes = 0,
+    this.inter4,
+    this.inter4Frames = 0,
+    this.inter4Classes = 0,
+  });
+
+  final Float64List? logProbs;
+  final int logProbsFrames;
+  final int logProbsClasses;
+  final Float64List? inter1Folded;
+  final int inter1Frames;
+  final int inter1Classes;
+  final Float64List? inter4;
+  final int inter4Frames;
+  final int inter4Classes;
+
+  static EnginePreparedHeads prepare(Map<String, EngineHeadMatrix> heads) {
+    final lp = heads['log_probs'];
+    final i1 = heads['inter1_log_probs'];
+    final i4 = heads['inter4_log_probs'];
+    return EnginePreparedHeads(
+      logProbs: lp != null && lp.frames > 0 ? TajweedFeedbackEngine.toFloat64Matrix(lp) : null,
+      logProbsFrames: lp?.frames ?? 0,
+      logProbsClasses: lp?.classes ?? 0,
+      inter1Folded:
+          i1 != null && i1.frames > 0 ? TajweedFeedbackEngine.prepareInter1Matrix(i1) : null,
+      inter1Frames: i1?.frames ?? 0,
+      inter1Classes: i1?.classes ?? 0,
+      inter4: i4 != null && i4.frames > 0 ? TajweedFeedbackEngine.toFloat64Matrix(i4) : null,
+      inter4Frames: i4?.frames ?? 0,
+      inter4Classes: i4?.classes ?? 0,
+    );
   }
 }

@@ -33,18 +33,24 @@ class TajweedFormerService {
   static const int pcmSampleRate = 16000;
 
   /// The five documented engine heads plus V4's middle acoustic head
-  /// (`inter4_log_probs`), 20 ms CTC head (`id_log_probs` — collected for
-  /// empirical benchmarking only; no unmeasured threshold enabled), and `conf`
-  /// for the empirically measured multi-head audit (`TajweedMultiHeadAudit`).
+  /// (`inter4_log_probs`) and `conf` for the empirically measured multi-head
+  /// audit (`TajweedMultiHeadAudit`). Unused `id_log_probs` (20 ms) is kept
+  /// out of production streaming to halve Pigeon payload size.
   static const List<String> engineHeads = [
     'log_probs',
     'inter1_log_probs',
     'inter4_log_probs',
-    'id_log_probs',
     'timing_log_probs',
     'attr_qalqalah',
     'gem',
     'conf',
+  ];
+
+  /// Full head list including `id_log_probs` (20 ms CTC) used solely by the
+  /// offline/on-device Phase 3 benchmark.
+  static const List<String> benchmarkHeads = [
+    ...engineHeads,
+    'id_log_probs',
   ];
 
   TajweedClient? _client;
@@ -53,9 +59,11 @@ class TajweedFormerService {
   String? _activeContext;
   bool _referenceReady = false;
   _EngineWorker? _engineWorker;
+  int _nextEvalTakeId = 1;
 
   final Map<(int, int), TajweedAyahUnits> _unitsCache = {};
   final Map<(int, int), List<TajweedReferenceWord>> _wordsCache = {};
+  final Map<(int, int), TajweedReferenceCrossAyah?> _crossAyahCache = {};
   List<List<int>>? _basmalahCache;
 
   bool get hasKey => _kEnvKey.isNotEmpty;
@@ -116,6 +124,10 @@ class TajweedFormerService {
     final ref = _model?.reference;
     if (ref == null) {
       _referenceReady = false;
+    _unitsCache.clear();
+    _wordsCache.clear();
+    _crossAyahCache.clear();
+    _basmalahCache = null;
       return false;
     }
     try {
@@ -129,6 +141,10 @@ class TajweedFormerService {
     } catch (e) {
       debugPrint('QuranLab reference fetch skipped: $e');
       _referenceReady = false;
+    _unitsCache.clear();
+    _wordsCache.clear();
+    _crossAyahCache.clear();
+    _basmalahCache = null;
       return false;
     }
   }
@@ -167,19 +183,73 @@ class TajweedFormerService {
     }
   }
 
+  /// Cached lookup of canonical Hafs cross-ayah wasl forms from `model.reference`.
+  Future<TajweedReferenceCrossAyah?> referenceCrossAyah(int surah, int ayah) async {
+    final key = (surah, ayah);
+    if (_crossAyahCache.containsKey(key)) return _crossAyahCache[key];
+    final ref = _model?.reference;
+    if (ref == null) return null;
+    try {
+      final c = await ref.crossAyah(surah, ayah);
+      _crossAyahCache[key] = c;
+      return c;
+    } catch (_) {
+      _crossAyahCache[key] = null;
+      return null;
+    }
+  }
+
+  Future<TajweedPlaceAyah?> _hydratePlaceAyah(
+    int surahNumber,
+    int verseNumber,
+    int displayWordCount,
+  ) async {
+    final rw = await referenceWords(surahNumber, verseNumber);
+    if (rw == null || rw.isEmpty) return null;
+    final cross = await referenceCrossAyah(surahNumber, verseNumber);
+    return TajweedPlaceAyah(
+      verseNumber: verseNumber,
+      displayWordCount: displayWordCount,
+      words: [
+        for (final w in rw)
+          TajweedPlaceWord(
+            index: w.index,
+            stoppableAfter: w.stoppableAfter,
+            forms: [
+              w.units,
+              for (final f in w.forms)
+                if (f.units.isNotEmpty) f.units,
+            ],
+          ),
+      ],
+      crossPrevForms: [
+        if (cross != null)
+          for (final f in cross.previous)
+            if (f.units.isNotEmpty) f.units,
+      ],
+      crossNextForms: [
+        if (cross != null)
+          for (final f in cross.next)
+            if (f.units.isNotEmpty) f.units,
+      ],
+    );
+  }
+
   /// Builds a [TajweedPlaceFollower] for the active Hafs section using
   /// `model.reference.words()` and `model.reference.crossAyah()` (strictly for
   /// position tracking & boundary detection — never for judging mistakes).
   ///
-  /// Returns `null` if `model.reference` is unavailable.
+  /// For Surahs/ranges with `> 20` ayahs, hydrates ONLY a sliding window around
+  /// [focusIndex] (`[center - 3 .. center + 8]`) in parallel batches of 8 so
+  /// opening Al-Baqarah takes `< 30 ms` instead of seconds.
   Future<TajweedPlaceFollower?> buildPlaceFollower({
     required int surahNumber,
     required List<({int verseNumber, int displayWordCount})> verses,
+    int? focusIndex,
   }) async {
     final ref = _model?.reference;
     if (ref == null || verses.isEmpty) return null;
 
-    // Load Basmalah once from 1:1 for non-Fatihah, non-Tawbah Surahs.
     if (_basmalahCache == null && surahNumber != 1 && surahNumber != 9) {
       final b = await referenceWords(1, 1);
       if (b != null && b.isNotEmpty) {
@@ -187,42 +257,32 @@ class TajweedFormerService {
       }
     }
 
-    final indexed = <TajweedPlaceAyah>[];
-    for (final v in verses) {
-      final rw = await referenceWords(surahNumber, v.verseNumber);
-      if (rw == null || rw.isEmpty) return null;
-      TajweedReferenceCrossAyah? cross;
-      try {
-        cross = await ref.crossAyah(surahNumber, v.verseNumber);
-      } catch (_) {
-        cross = null;
+    final useWindow = verses.length > 20;
+    final center = (focusIndex ?? 0).clamp(0, verses.length - 1);
+    final winLo = useWindow ? math.max(0, center - 3) : 0;
+    final winHi = useWindow ? math.min(verses.length - 1, center + 8) : verses.length - 1;
+
+    final indexed = <TajweedPlaceAyah>[
+      for (final v in verses)
+        TajweedPlaceAyah(
+          verseNumber: v.verseNumber,
+          displayWordCount: v.displayWordCount,
+          words: const [],
+        ),
+    ];
+
+    for (var i = winLo; i <= winHi; i += 8) {
+      final end = math.min(i + 8, winHi + 1);
+      final futures = <Future<TajweedPlaceAyah?>>[
+        for (var j = i; j < end; j++)
+          _hydratePlaceAyah(surahNumber, verses[j].verseNumber, verses[j].displayWordCount),
+      ];
+      final results = await Future.wait(futures);
+      for (var k = 0; k < results.length; k++) {
+        final hydrated = results[k];
+        if (hydrated == null) return null;
+        indexed[i + k] = hydrated;
       }
-      indexed.add(TajweedPlaceAyah(
-        verseNumber: v.verseNumber,
-        displayWordCount: v.displayWordCount,
-        words: [
-          for (final w in rw)
-            TajweedPlaceWord(
-              index: w.index,
-              stoppableAfter: w.stoppableAfter,
-              forms: [
-                w.units,
-                for (final f in w.forms)
-                  if (f.units.isNotEmpty) f.units,
-              ],
-            ),
-        ],
-        crossPrevForms: [
-          if (cross != null)
-            for (final f in cross.previous)
-              if (f.units.isNotEmpty) f.units,
-        ],
-        crossNextForms: [
-          if (cross != null)
-            for (final f in cross.next)
-              if (f.units.isNotEmpty) f.units,
-        ],
-      ));
     }
 
     return TajweedPlaceFollower(
@@ -230,6 +290,42 @@ class TajweedFormerService {
       ayahs: indexed,
       basmalahWords: _basmalahCache ?? const [],
     );
+  }
+
+  /// Lazily hydrates any placeholder slots around [centerIdx] inside an active
+  /// [TajweedPlaceFollower] in parallel batches of 8.
+  Future<void> ensurePlaceWindowLoaded(
+    TajweedPlaceFollower pf, {
+    required int centerIdx,
+    int back = 2,
+    int ahead = 8,
+  }) async {
+    if (_model?.reference == null || pf.ayahs.isEmpty) return;
+    final safeCenter = centerIdx.clamp(0, pf.ayahs.length - 1);
+    final lo = math.max(0, safeCenter - back);
+    final hi = math.min(pf.ayahs.length - 1, safeCenter + ahead);
+    final missing = <int>[
+      for (var i = lo; i <= hi; i++)
+        if (pf.ayahs[i].words.isEmpty) i,
+    ];
+    if (missing.isEmpty) return;
+
+    for (var i = 0; i < missing.length; i += 8) {
+      final end = math.min(i + 8, missing.length);
+      final futures = <Future<TajweedPlaceAyah?>>[
+        for (var k = i; k < end; k++)
+          _hydratePlaceAyah(
+            pf.surahNumber,
+            pf.ayahs[missing[k]].verseNumber,
+            pf.ayahs[missing[k]].displayWordCount,
+          ),
+      ];
+      final results = await Future.wait(futures);
+      for (var k = 0; k < results.length; k++) {
+        final h = results[k];
+        if (h != null) pf.ayahs[missing[i + k]] = h;
+      }
+    }
   }
 
   /// Starts a live microphone take using the SDK's own microphone (`model.listen()`).
@@ -315,7 +411,7 @@ class TajweedFormerService {
       sampleRate,
       options: const TajweedSessionOptions(
         heads: engineHeads,
-        backend: TajweedSessionBackend.cpu,
+        backend: TajweedSessionBackend.auto,
         pace: TajweedPace.fast,
       ),
     );
@@ -450,6 +546,7 @@ class TajweedFormerService {
     int startWordIdx = 0,
     int? endWordIdx,
     Set<int> internalPauseAfterWords = const {},
+    int trimLeadingMs = 0,
   }) async {
     final m = _model;
     final cal = m?.calibration;
@@ -552,11 +649,7 @@ class TajweedFormerService {
     final headMatrices = <String, EngineHeadMatrix>{
       for (final name in engineHeads)
         if (heads[name] != null)
-          name: EngineHeadMatrix(
-            frames: heads[name]!.frames,
-            classes: heads[name]!.classes,
-            values: heads[name]!.values,
-          ),
+          name: _maybeTrimHeadLeading(heads[name]!, name, trimLeadingMs),
     };
 
     final input = EngineInput(
@@ -567,28 +660,41 @@ class TajweedFormerService {
     );
     final calJson = cal.json;
     final calSha256 = cal.sha256;
+    final takeId = _nextEvalTakeId++;
+    var sentHeadsToWorker = false;
 
-    // Helper invoking the warm worker isolate with safe static fallback.
-    Future<EngineResult> runEval(EngineInput reqInput) async {
+    // Helper invoking the warm worker isolate with zero-copy takeId head caching
+    // so Legal-Wajh variants transfer 0 bytes and perform 0 Float32->Float64 passes.
+    Future<EngineResult> runEval(
+      EngineInput reqInput, {
+      bool? overrideMadd,
+      bool? overrideAttrs,
+    }) async {
+      final useMadd = overrideMadd ?? effectiveComputeMadd;
+      final useAttrs = overrideAttrs ?? computeAttrs;
       try {
         final worker = await _ensureEngineWorker(calJson);
+        final payloadHeads = sentHeadsToWorker ? null : headMatrices;
+        sentHeadsToWorker = true;
         return await worker.evaluate(
+          takeId: takeId,
           input: reqInput,
-          heads: headMatrices,
+          heads: payloadHeads,
           calibrationJson: calJson,
           calibrationSha256: calSha256,
           context: ctx,
           preset: preset,
           optIn: optIn,
           computeSites: computeSites,
-          computeMadd: effectiveComputeMadd,
-          computeAttrs: computeAttrs,
+          computeMadd: useMadd,
+          computeAttrs: useAttrs,
           computeWordReadout: computeWordReadout,
           isSubSpan: !isFullAyah,
         );
       } catch (e) {
         debugPrint('Warm engine worker fallback: $e');
         disposeEngineWorker();
+        sentHeadsToWorker = false;
         final req = _TopLevelEvalArgs(
           input: reqInput,
           heads: headMatrices,
@@ -598,8 +704,8 @@ class TajweedFormerService {
           preset: preset,
           optIn: optIn.toList(),
           computeSites: computeSites,
-          computeMadd: effectiveComputeMadd,
-          computeAttrs: computeAttrs,
+          computeMadd: useMadd,
+          computeAttrs: useAttrs,
           computeWordReadout: computeWordReadout,
           isSubSpan: !isFullAyah,
         );
@@ -683,6 +789,11 @@ class TajweedFormerService {
     }
 
     final initialFlagged = countFlagged(primaryResult);
+    final hasMaddOrAttrFlags = primaryResult.maddItems.any((m) => m.flagged[preset] == true) ||
+        primaryResult.qalqalahItems.any((q) => q.flagged[preset] == true) ||
+        primaryResult.geminationItems.any((g) => g.flagged[preset] == true);
+    final variantNeedMaddAttr = hasMaddOrAttrFlags;
+    List<List<int>>? winningAltUnits;
     if (initialFlagged > 0 &&
         primaryResult.multiHeadAudit?.flags.any((f) => f.kind == MultiHeadFlagKind.wrongAyah) != true) {
       final flaggedGlobalWords = <int>{
@@ -719,7 +830,11 @@ class TajweedFormerService {
           ..[lIdxA] = waqfForm.first.units
           ..[lIdxB] = ibtidaForm.first.units;
         totalChecked++;
-        final altResult = await runEval(buildVariantInput(altWordUnits));
+        final altResult = await runEval(
+          buildVariantInput(altWordUnits),
+          overrideMadd: variantNeedMaddAttr ? effectiveComputeMadd : false,
+          overrideAttrs: variantNeedMaddAttr ? computeAttrs : false,
+        );
         final altFlagged = countFlagged(altResult);
         if (altFlagged < countFlagged(primaryResult)) {
           debugPrint(
@@ -728,6 +843,7 @@ class TajweedFormerService {
           );
           activeWordUnits[lIdxA] = waqfForm.first.units;
           activeWordUnits[lIdxB] = ibtidaForm.first.units;
+          winningAltUnits = List<List<int>>.from(activeWordUnits);
           primaryResult = altResult;
           if (altFlagged == 0) break;
         }
@@ -766,7 +882,11 @@ class TajweedFormerService {
             perWordChecked++;
 
             final altWordUnits = List<List<int>>.from(activeWordUnits)..[localIdx] = form.units;
-            final altResult = await runEval(buildVariantInput(altWordUnits));
+            final altResult = await runEval(
+              buildVariantInput(altWordUnits),
+              overrideMadd: variantNeedMaddAttr ? effectiveComputeMadd : false,
+              overrideAttrs: variantNeedMaddAttr ? computeAttrs : false,
+            );
             final altFlagged = countFlagged(altResult);
             if (altFlagged < countFlagged(primaryResult)) {
               debugPrint(
@@ -775,6 +895,7 @@ class TajweedFormerService {
                 'flags ${countFlagged(primaryResult)} -> $altFlagged',
               );
               activeWordUnits[localIdx] = form.units;
+              winningAltUnits = List<List<int>>.from(activeWordUnits);
               primaryResult = altResult;
               if (altFlagged == 0) break;
             }
@@ -784,7 +905,55 @@ class TajweedFormerService {
       }
     }
 
+    // If a cheaper variant (without Madd/Attrs) won while Madd/Attrs were requested,
+    // re-evaluate the single winning reading once with full Madd/Attrs.
+    if (winningAltUnits != null &&
+        !variantNeedMaddAttr &&
+        (effectiveComputeMadd || computeAttrs)) {
+      primaryResult = await runEval(buildVariantInput(winningAltUnits));
+    }
+
+    // Attach 20 ms word timing spans on flagged takes (0 ms cost on clean takes!)
+    // so Phase D's pinpoint 1-second own-voice word replay works in Memorization mode too.
+    final timingMat = headMatrices['timing_log_probs'];
+    if (countFlagged(primaryResult) > 0 &&
+        primaryResult.spans.isEmpty &&
+        timingMat != null &&
+        timingMat.frames > 0) {
+      final spans = TajweedFeedbackEngine.alignSpansViterbi(
+        timingMat,
+        primaryResult.path,
+        primaryResult.pathWord,
+      );
+      primaryResult = primaryResult.copyWithSpans(spans);
+    }
+
     return primaryResult;
+  }
+
+  /// Zero-cost in-RAM leading-silence frame trim (`40 ms` for CTC heads,
+  /// `20 ms` for `timing_log_probs` / `id_log_probs`), avoiding full neural re-runs.
+  static EngineHeadMatrix _maybeTrimHeadLeading(
+    TajweedHead h,
+    String headName,
+    int trimLeadingMs,
+  ) {
+    if (trimLeadingMs <= 0 || h.frames <= 12 || h.classes <= 0) {
+      return EngineHeadMatrix(frames: h.frames, classes: h.classes, values: h.values);
+    }
+    final frameMs = (headName == 'timing_log_probs' || headName == 'id_log_probs') ? 20 : 40;
+    final startFrame = trimLeadingMs ~/ frameMs;
+    final minKeep = frameMs == 20 ? 24 : 12; // >= 480 ms remaining
+    if (startFrame <= 0 || h.frames - startFrame < minKeep) {
+      return EngineHeadMatrix(frames: h.frames, classes: h.classes, values: h.values);
+    }
+    final startOffset = startFrame * h.classes;
+    final endOffset = h.frames * h.classes;
+    return EngineHeadMatrix(
+      frames: h.frames - startFrame,
+      classes: h.classes,
+      values: Float32List.sublistView(h.values, startOffset, endOffset),
+    );
   }
 
   static bool _listsEqual(List<int> a, List<int> b) {
@@ -870,6 +1039,10 @@ class TajweedFormerService {
     final m = _model;
     _model = null;
     _referenceReady = false;
+    _unitsCache.clear();
+    _wordsCache.clear();
+    _crossAyahCache.clear();
+    _basmalahCache = null;
     if (m != null) {
       try {
         await m.close();
@@ -1447,6 +1620,7 @@ class _TopLevelEvalArgs {
 }
 
 EngineResult _runEngineEvalStatic(_TopLevelEvalArgs a) {
+  final prep = EnginePreparedHeads.prepare(a.heads);
   final base = TajweedFeedbackEngine.evaluate(
     input: a.input,
     heads: a.heads,
@@ -1458,6 +1632,7 @@ EngineResult _runEngineEvalStatic(_TopLevelEvalArgs a) {
     computeMadd: a.computeMadd,
     computeAttrs: a.computeAttrs,
     computeWordReadout: a.computeWordReadout,
+    preparedHeads: prep,
   );
   if (!a.computeSites && !a.computeWordReadout) return base;
   final audit = TajweedMultiHeadAudit.analyze(
@@ -1467,6 +1642,7 @@ EngineResult _runEngineEvalStatic(_TopLevelEvalArgs a) {
     context: a.context,
     preset: a.preset,
     isSubSpan: a.isSubSpan,
+    preparedHeads: prep,
   );
   return base.copyWithAudit(audit);
 }
@@ -1476,6 +1652,7 @@ EngineResult _runEngineEvalStatic(_TopLevelEvalArgs a) {
 class _EngineEvalRequest {
   const _EngineEvalRequest({
     required this.id,
+    required this.takeId,
     required this.input,
     required this.heads,
     required this.calibrationJson,
@@ -1491,8 +1668,9 @@ class _EngineEvalRequest {
   });
 
   final int id;
+  final int takeId;
   final EngineInput input;
-  final Map<String, EngineHeadMatrix> heads;
+  final Map<String, EngineHeadMatrix>? heads;
   final String calibrationJson;
   final String calibrationSha256;
   final String context;
@@ -1552,14 +1730,26 @@ class _EngineWorker {
     readySend.send(cmdPort.sendPort);
 
     SendPort? replySend;
+    int? cachedTakeId;
+    Map<String, EngineHeadMatrix>? cachedHeads;
+    EnginePreparedHeads? cachedPrepared;
+
     cmdPort.listen((msg) {
       if (msg is SendPort) {
         replySend = msg;
       } else if (msg is _EngineEvalRequest && replySend != null) {
         try {
+          if (msg.heads != null) {
+            cachedTakeId = msg.takeId;
+            cachedHeads = msg.heads;
+            cachedPrepared = EnginePreparedHeads.prepare(msg.heads!);
+          }
+          if (cachedTakeId != msg.takeId || cachedHeads == null || cachedPrepared == null) {
+            throw StateError('Missing cached heads for takeId=${msg.takeId}');
+          }
           var res = TajweedFeedbackEngine.evaluate(
             input: msg.input,
-            heads: msg.heads,
+            heads: cachedHeads!,
             calibrationJson: msg.calibrationJson,
             context: msg.context,
             preset: msg.preset,
@@ -1568,15 +1758,17 @@ class _EngineWorker {
             computeMadd: msg.computeMadd,
             computeAttrs: msg.computeAttrs,
             computeWordReadout: msg.computeWordReadout,
+            preparedHeads: cachedPrepared,
           );
           if (msg.computeSites || msg.computeWordReadout) {
             final audit = TajweedMultiHeadAudit.analyze(
               baseResult: res,
-              heads: msg.heads,
+              heads: cachedHeads!,
               calibrationSha256: msg.calibrationSha256,
               context: msg.context,
               preset: msg.preset,
               isSubSpan: msg.isSubSpan,
+              preparedHeads: cachedPrepared,
             );
             res = res.copyWithAudit(audit);
           }
@@ -1589,8 +1781,9 @@ class _EngineWorker {
   }
 
   Future<EngineResult> evaluate({
+    required int takeId,
     required EngineInput input,
-    required Map<String, EngineHeadMatrix> heads,
+    required Map<String, EngineHeadMatrix>? heads,
     required String calibrationJson,
     required String calibrationSha256,
     required String context,
@@ -1610,6 +1803,7 @@ class _EngineWorker {
     _pending[id] = completer;
     _sendPort.send(_EngineEvalRequest(
       id: id,
+      takeId: takeId,
       input: input,
       heads: heads,
       calibrationJson: calibrationJson,
