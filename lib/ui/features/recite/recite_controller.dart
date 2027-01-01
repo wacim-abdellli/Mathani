@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -75,6 +76,7 @@ class ReciteController extends ChangeNotifier {
 
   final bool startInReciteAnywhere;
   static QuranAyahLocator? _sharedLocator;
+  static Future<void>? _locatorWarmFuture;
 
   final AppViewModel vm;
   final TajweedFormerService _tf = TajweedFormerService.instance;
@@ -269,6 +271,7 @@ class ReciteController extends ChangeNotifier {
   bool get autoDetectAyah => _autoDetectAyah;
   bool get hapticOnMistake => _hapticOnMistake;
   bool get isReciteAnywhereWaiting => _reciteAnywhereWaiting;
+  bool get isLocatorReady => _sharedLocator != null;
   List<AyahLocateCandidate> get detectCandidates => _detectCandidates;
   Duration get sessionElapsed => sessionElapsedNotifier.value;
   ReciteCanvasStyle get canvasStyle => _canvasStyle;
@@ -586,13 +589,18 @@ class ReciteController extends ChangeNotifier {
         _restoreResumePoint();
       }
       unawaited(_tf.warmUpEngineWorker());
-      unawaited(_warmLocator());
       unawaited(MutashabihatService.instance.ensureLoaded());
       unawaited(_loadTajweedGuideForActive());
-      _stage = ReciteStage.ready;
-      _safeNotify();
       if (startInReciteAnywhere) {
-        unawaited(startListening());
+        _stage = ReciteStage.ready;
+        _safeNotify();
+        await _warmLocator();
+        if (_disposed) return;
+        await startListening();
+      } else {
+        unawaited(_warmLocator());
+        _stage = ReciteStage.ready;
+        _safeNotify();
       }
       if (_showDiagnostics) {
         unawaited(refreshDiagnostics());
@@ -705,18 +713,52 @@ class ReciteController extends ChangeNotifier {
     _safeNotify();
   }
 
-  Future<void> _warmLocator() async {
-    if (_sharedLocator != null || !isHafs) return;
-    try {
-      final allHafs = await vm.loadAllHafsVersesReadOnly();
-      if (allHafs.isNotEmpty && _sharedLocator == null) {
-        _sharedLocator = QuranAyahLocator.fromVerses(allHafs);
+  Future<void> _warmLocator() {
+    if (_sharedLocator != null || !isHafs) return Future<void>.value();
+    final existing = _locatorWarmFuture;
+    if (existing != null) return existing;
+    final future = () async {
+      try {
+        final sw = Stopwatch()..start();
+        var records = await vm.loadHafsLocatorRecordsReadOnly();
+        if (records.isEmpty) {
+          final allHafs = await vm.loadAllHafsVersesReadOnly();
+          records = [
+            for (final v in allHafs)
+              if (v.editionId == kHafsEditionId)
+                (
+                  surah: v.surahNumber,
+                  ayah: v.verseNumber,
+                  text: v.textUthmani.isNotEmpty ? v.textUthmani : v.searchNormalized,
+                ),
+          ];
+        }
+        if (records.isEmpty || _sharedLocator != null) return;
+        final built = await Isolate.run(() => buildQuranAyahLocatorFromRecords(records));
+        sw.stop();
+        _sharedLocator = built;
+        debugPrint(
+          '[AUTO-DETECT] locator ready: ${built.entryCount} verses in ${sw.elapsedMilliseconds}ms',
+        );
+        if (_disposed) return;
+        _safeNotify();
+        if (_reciteAnywhereWaiting &&
+            _isListening &&
+            _lastTokens.isNotEmpty &&
+            !_autoDetectBusy) {
+          _runReciteAnywhereLocate(_lastTokens, _takeEpoch, isPaused: !_isSpeaking);
+        }
+      } catch (e) {
+        debugPrint('[AUTO-DETECT] locator warm-up failed: $e');
+      } finally {
+        _locatorWarmFuture = null;
       }
-    } catch (e) {
-      debugPrint('[TASMEE] locator warm-up skipped: $e');
-    }
+    }();
+    _locatorWarmFuture = future;
+    return future;
   }
 
+  /// Enters Tarteel-style «اقرأ من أي موضع» waiting mode and starts listening.
   void setAutoDetectAyah(bool enabled) {
     if (_autoDetectAyah == enabled) return;
     _autoDetectAyah = enabled;
@@ -732,7 +774,6 @@ class ReciteController extends ChangeNotifier {
     _safeNotify();
   }
 
-  /// Enters Tarteel-style «اقرأ من أي موضع» waiting mode and starts listening.
   Future<void> enterReciteAnywhereMode() async {
     if (!isHafs || _selfReciteMode) return;
     await stopAllListening();
@@ -742,8 +783,92 @@ class ReciteController extends ChangeNotifier {
     _reciteAnywhereWaiting = true;
     _detectCandidates = const [];
     _safeNotify();
-    unawaited(_warmLocator());
+    await _warmLocator();
+    if (_disposed) return;
     await startListening();
+  }
+
+  void _runReciteAnywhereLocate(
+    List<TajweedToken> tokens,
+    int epoch, {
+    required bool isPaused,
+  }) {
+    final locator = _sharedLocator;
+    if (locator == null || _autoDetectBusy || !_reciteAnywhereWaiting) return;
+    final loc = locator.locate(tokens, isPausedOrFinal: isPaused);
+    if (kDebugMode && loc.spokenLength >= 6) {
+      final top = loc.candidates.isNotEmpty ? loc.candidates.first : null;
+      debugPrint(
+        '[AUTO-DETECT] paused=$isPaused len=${loc.spokenLength} '
+        'strp=${loc.strippedOpening} lock=${loc.isConfidentLock} '
+        'm=${loc.margin.toStringAsFixed(3)} '
+        'top=${top == null ? "none" : "${top.surah}:${top.ayah}@${top.similarity.toStringAsFixed(3)}"}',
+      );
+    }
+    if (loc.isConfidentLock && loc.exactMatch != null) {
+      _endpointTimer?.cancel();
+      _endpointTimer = null;
+      unawaited(_adoptDetectedAyah(loc.exactMatch!, epoch));
+    } else if (loc.shouldShowCandidates) {
+      _detectCandidates = loc.candidates;
+      _calmHintAr = 'اختر السورة والآية المقصودة أدناه أو واصل التلاوة';
+      _safeNotify();
+    } else if (isPaused && _lastMeaningfulTokenCount >= 6) {
+      _calmHintAr = 'لم أتمكّن من تحديد الآية بعد — اقرأ آية كاملة بوضوح';
+      _safeNotify();
+    }
+  }
+
+  void _scheduleReciteAnywherePauseCheck(int epoch) {
+    _endpointTimer?.cancel();
+    _endpointTimer = null;
+    if (!_reciteAnywhereWaiting || !_isListening || _autoDetectBusy || epoch != _takeEpoch) {
+      return;
+    }
+    _endpointTimer = Timer(const Duration(milliseconds: 900), () {
+      if (_disposed || !_reciteAnywhereWaiting || !_isListening || epoch != _takeEpoch) {
+        return;
+      }
+      if (_lastTokens.isNotEmpty) {
+        _runReciteAnywhereLocate(_lastTokens, epoch, isPaused: true);
+      }
+      if (_reciteAnywhereWaiting && _lastMeaningfulTokenCount >= 6 && _detectCandidates.isEmpty) {
+        _endpointTimer = Timer(const Duration(milliseconds: 1800), () {
+          unawaited(_flushReciteAnywhereSession(epoch));
+        });
+      }
+    });
+  }
+
+  Future<void> _flushReciteAnywhereSession(int epoch) async {
+    if (_disposed || !_reciteAnywhereWaiting || !_isListening || _autoDetectBusy || epoch != _takeEpoch) {
+      return;
+    }
+    if (_isSpeaking) return;
+    _endpointTimer?.cancel();
+    _endpointTimer = null;
+    final stale = _currentSession;
+    _currentSession = null;
+    _takeEpoch++;
+    await _chunkSub?.cancel();
+    await _eventSub?.cancel();
+    _chunkSub = null;
+    _eventSub = null;
+    await stale?.cancel().catchError((Object _) {});
+    if (_disposed || !_isListening || !_reciteAnywhereWaiting) return;
+    _handoffQueue.clear();
+    _takeBuf.clear();
+    _settledArabic = '';
+    _tailArabic = '';
+    _lastHeardArabic = '';
+    _detectCandidates = const [];
+    try {
+      await _openFreshPushSession();
+    } catch (_) {
+      _finishStopped(calmHint: 'توقّف الاستماع. اضغط «ابدأ التسميع» للمتابعة.');
+      return;
+    }
+    _safeNotify();
   }
 
   /// Handles user tapping one of the disambiguation chips (e.g. `55:13` vs `55:16`).
@@ -838,6 +963,9 @@ class ReciteController extends ChangeNotifier {
       HapticFeedback.selectionClick();
       _saveResumePoint();
       _safeNotify();
+      if (_isListening && _lastPlace != null) {
+        _scheduleEndpointCheck(_takeEpoch, _takeBuf.totalMs, _isSpeaking);
+      }
     } finally {
       _autoDetectBusy = false;
     }
@@ -1785,23 +1913,34 @@ class ReciteController extends ChangeNotifier {
     var nextOpening = _isOpening;
     PlaceTrackResult? place;
 
-    // Offline 6,236-ayah Auto-Detection («اقرأ من أي موضع» or unmatched start).
-    if (isHafs &&
-        !_selfReciteMode &&
-        !_isUsingSampleClip &&
-        !_autoDetectBusy &&
-        _sharedLocator != null &&
-        _reciteAnywhereWaiting) {
-      final loc = _sharedLocator!.locate(decoded.tokens);
-      if (loc.isConfidentLock && loc.exactMatch != null) {
-        unawaited(_adoptDetectedAyah(loc.exactMatch!, epoch));
-      } else if (loc.needsDisambiguation) {
-        _detectCandidates = loc.candidates;
-        nextCalmHint = 'اختر السورة والآية المقصودة أدناه أو واصل التلاوة';
+    // Offline 6,236-ayah Auto-Detection («اقرأ من أي موضع»): ALWAYS handled here
+    // unconditionally so chunks never leak into the hidden background Surah.
+    if (_reciteAnywhereWaiting) {
+      final liveFmt = TajweedPhonemeFormatter.formatTokens(
+        decoded.tokens,
+        settledCount: decoded.settled,
+        wordBarTokenId: _tf.model?.tokens.wordBar ?? TajweedPhonemeFormatter.wordBarId,
+      );
+      if (liveFmt.full.isNotEmpty) {
+        _lastHeardArabic = liveFmt.full;
       }
       _isSpeaking = chunk.speech;
       _backendName = chunk.backend.name;
-      _calmHintAr = nextCalmHint;
+      if (!chunk.speech) {
+        _scheduleReciteAnywherePauseCheck(epoch);
+      } else {
+        _endpointTimer?.cancel();
+        _endpointTimer = null;
+      }
+      if (isHafs &&
+          !_selfReciteMode &&
+          !_isUsingSampleClip &&
+          !_autoDetectBusy &&
+          _sharedLocator != null) {
+        _runReciteAnywhereLocate(decoded.tokens, epoch, isPaused: false);
+      } else if (_sharedLocator == null) {
+        _calmHintAr = 'جارٍ تجهيز فهرس الآيات...';
+      }
       _safeNotify();
       return;
     }
@@ -2040,6 +2179,10 @@ class ReciteController extends ChangeNotifier {
   }
 
   void _scheduleEndpointCheck(int epoch, int nowMs, bool isSpeech) {
+    if (_reciteAnywhereWaiting) {
+      _scheduleReciteAnywherePauseCheck(epoch);
+      return;
+    }
     _endpointTimer?.cancel();
     _endpointTimer = null;
 
@@ -2354,6 +2497,7 @@ class ReciteController extends ChangeNotifier {
     int? evalEndWordIdx,
     bool isMidAyahPhrase = false,
   }) async {
+    if (_reciteAnywhereWaiting) return;
     if (_isEvaluating || epoch != _takeEpoch) return;
     final verse = activeVerse;
     if (verse == null) return;

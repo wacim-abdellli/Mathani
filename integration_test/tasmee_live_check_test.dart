@@ -1,8 +1,12 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
+import 'package:ayah_atlas/data/services/canonical_asset_service.dart';
 import 'package:ayah_atlas/data/services/tajweed_former_service.dart';
+import 'package:ayah_atlas/domain/use_cases/fsrs_and_recall.dart' show kHafsEditionId;
+import 'package:ayah_atlas/domain/use_cases/quran_ayah_locator.dart';
 import 'package:ayah_atlas/ui/features/recite/recite_models.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -132,5 +136,26 @@ void main() {
     }
     // ignore: avoid_print
     print('[LIVE] wav encode+write=${wavSw.elapsedMilliseconds}ms size=${wavBytes.length}B DeviceFileSource=OK');
+
+    // Offline 6,236-ayah QuranAyahLocator check against real model.sampleClips tokens!
+    final locSw = Stopwatch()..start();
+    final canon = CanonicalAssetService();
+    final records = await canon.loadHafsLocatorRecords(kHafsEditionId);
+    final sqlMs = locSw.elapsedMilliseconds;
+    final locator = await Isolate.run(() => buildQuranAyahLocatorFromRecords(records));
+    locSw.stop();
+    expect(locator.entryCount, 6236);
+    final locRes = locator.locate(decoded.tokens, isPausedOrFinal: true);
+    final topCand = locRes.candidates.isNotEmpty ? locRes.candidates.first : null;
+    // ignore: avoid_print
+    print(
+      '[LIVE] locator entries=${locator.entryCount} sql=${sqlMs}ms total=${locSw.elapsedMilliseconds}ms '
+      'target=$surah:$ayah lock=${locRes.isConfidentLock} '
+      'top=${topCand == null ? "none" : "${topCand.surah}:${topCand.ayah}@${topCand.similarity.toStringAsFixed(3)}"} '
+      'margin=${locRes.margin.toStringAsFixed(3)}',
+    );
+    expect(locRes.isConfidentLock, isTrue, reason: 'Real clip tokens must lock via 6,236-ayah locator');
+    expect(locRes.exactMatch?.surah, surah);
+    expect(locRes.exactMatch?.ayah, ayah);
   });
 }

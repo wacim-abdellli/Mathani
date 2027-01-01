@@ -30,6 +30,8 @@ class _TestCanonicalService implements CanonicalAssetService {
   Future<List<CanonicalVerse>> searchVerses(String editionId, String normalizedQuery, {int limit = 30}) async => const [];
   @override
   Future<List<CanonicalVerse>> loadAllEditionVerses(String editionId) async => const [];
+  @override
+  Future<List<({int surah, int ayah, String text})>> loadHafsLocatorRecords(String editionId) async => const [];
 }
 
 class _TestAudioService implements AudioPlaybackService {

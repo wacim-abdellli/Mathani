@@ -726,6 +726,75 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
               textAlign: TextAlign.center,
               style: AtlasTypography.body(p.textSecondary, size: 13.8),
             ),
+            if (!_ctrl.isLocatorReady) ...[
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                decoration: BoxDecoration(
+                  color: p.bgElevated,
+                  borderRadius: AtlasRadii.pillBorder,
+                  border: Border.all(color: p.borderSubtle),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: p.brandAccent,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'جارٍ تجهيز فهرس الآيات (٦٢٣٦ آية)...',
+                      style: TextStyle(
+                        fontSize: 11.6,
+                        fontWeight: FontWeight.w700,
+                        color: p.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ] else if (_ctrl.isListening && _ctrl.lastHeardArabic.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              Container(
+                constraints: const BoxConstraints(maxWidth: 320),
+                padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+                decoration: BoxDecoration(
+                  color: p.bgElevated,
+                  borderRadius: AtlasRadii.mdBorder,
+                  border: Border.all(color: p.brandAccent.withValues(alpha: 0.42)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.graphic_eq_rounded,
+                      size: 16,
+                      color: _ctrl.isSpeaking ? TajweedColors.verifiedGreen(p) : p.brandAccent,
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        _ctrl.lastHeardArabic,
+                        textDirection: TextDirection.rtl,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.6,
+                          fontWeight: FontWeight.w700,
+                          color: p.textPrimary,
+                          height: 1.45,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 16),
             Wrap(
               alignment: WrapAlignment.center,

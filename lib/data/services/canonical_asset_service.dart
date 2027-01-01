@@ -90,6 +90,31 @@ class CanonicalAssetService {
     return [for (final r in rows) _fromRow(r)];
   }
 
+  /// Lightweight projection of canonical verses for offline `QuranAyahLocator`
+  /// (reads only 4 columns and prefers `text_uthmani` to preserve `ة` and exact spellings).
+  Future<List<({int surah, int ayah, String text})>> loadHafsLocatorRecords(
+    String editionId,
+  ) async {
+    final db = await _openDb();
+    final rows = await db.query(
+      'verses',
+      columns: ['surah_number', 'verse_number', 'text_uthmani', 'search_normalized'],
+      where: 'edition_id = ?',
+      whereArgs: [editionId],
+      orderBy: 'surah_number ASC, verse_number ASC',
+    );
+    return [
+      for (final r in rows)
+        (
+          surah: r['surah_number'] as int,
+          ayah: r['verse_number'] as int,
+          text: ((r['text_uthmani'] as String?)?.isNotEmpty ?? false)
+              ? r['text_uthmani'] as String
+              : (r['search_normalized'] as String? ?? ''),
+        ),
+    ];
+  }
+
   CanonicalVerse _fromRow(Map<String, Object?> r) => CanonicalVerse(
         verseUid: r['verse_uid'] as String,
         editionId: r['edition_id'] as String,

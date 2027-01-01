@@ -37,6 +37,9 @@ class _FakeCanonicalAssetService implements CanonicalAssetService {
       const [];
 
   @override
+  Future<List<({int surah, int ayah, String text})>> loadHafsLocatorRecords(String editionId) async => const [];
+
+  @override
   Future<List<CanonicalVerse>> loadAllEditionVerses(String editionId) async => const [
         CanonicalVerse(
           verseUid: '78:14',

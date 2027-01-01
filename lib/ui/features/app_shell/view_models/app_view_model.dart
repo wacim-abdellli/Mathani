@@ -147,6 +147,7 @@ class AppViewModel extends ChangeNotifier {
   bool reciteAutoDetectAyah = true;
   bool reciteHapticOnMistake = true;
   List<CanonicalVerse>? _cachedAllHafsVerses;
+  List<({int surah, int ayah, String text})>? _cachedHafsLocatorRecords;
   DailyPlanConfig dailyPlanConfig = const DailyPlanConfig();
   DailyActivityLog dailyActivityLog = const DailyActivityLog();
   bool reviewRemindersEnabled = false;
@@ -695,6 +696,15 @@ class AppViewModel extends ChangeNotifier {
     if (cached != null && cached.isNotEmpty) return cached;
     final loaded = await _canonicalService.loadAllEditionVerses(kHafsEditionId);
     if (loaded.isNotEmpty) _cachedAllHafsVerses = loaded;
+    return loaded;
+  }
+
+  /// Cached lightweight projection of all 6,236 Hafs verses for offline `QuranAyahLocator`.
+  Future<List<({int surah, int ayah, String text})>> loadHafsLocatorRecordsReadOnly() async {
+    final cached = _cachedHafsLocatorRecords;
+    if (cached != null && cached.isNotEmpty) return cached;
+    final loaded = await _canonicalService.loadHafsLocatorRecords(kHafsEditionId);
+    if (loaded.isNotEmpty) _cachedHafsLocatorRecords = loaded;
     return loaded;
   }
 
