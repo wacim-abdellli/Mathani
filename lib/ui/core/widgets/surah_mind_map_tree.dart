@@ -1685,6 +1685,8 @@ class _SurahMindMapTreeState extends State<SurahMindMapTree> {
       isAudioPaused: widget.isAudioPaused,
       isHighlighted: isHighlighted,
       isBookmarked: isBookmarked,
+      activeWordSyncListenable: widget.activeWordSyncListenable,
+      playingVerse: widget.playingVerse,
       playingIndicator: isPlaying
           ? _AudioWaveBars(color: p.brandPrimaryText, paused: widget.isAudioPaused)
           : null,

@@ -1,10 +1,13 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
+import '../../../data/services/word_timing_service.dart';
 import '../../../domain/models/quran_models.dart' show CanonicalVerse;
 import '../theme.dart';
 import 'ayah_rosette.dart';
+import 'word_sync_text.dart';
 
 /// All 29 Surahs opening with Al-Huruf Al-Muqatta'ah (الحروف المقطّعة).
 const Set<int> kMuqattaatSurahs = {
@@ -43,6 +46,8 @@ class MuqattaatHubBadge extends StatefulWidget {
     this.isHighlighted = false,
     this.isBookmarked = false,
     this.playingIndicator,
+    this.activeWordSyncListenable,
+    this.playingVerse,
   });
 
   final int surahNumber;
@@ -65,6 +70,12 @@ class MuqattaatHubBadge extends StatefulWidget {
 
   /// Optional animated wave bars widget shown inside the live «يتلو» pill.
   final Widget? playingIndicator;
+
+  /// Live millisecond word-sync state for audio word-highlight parity with normal ayahs.
+  final ValueListenable<WordSyncState?>? activeWordSyncListenable;
+
+  /// Currently playing verse number (distinguishes Surah 42:1 `حم` vs 42:2 `عسق`).
+  final int? playingVerse;
 
   @override
   State<MuqattaatHubBadge> createState() => _MuqattaatHubBadgeState();
@@ -127,10 +138,176 @@ class _MuqattaatHubBadgeState extends State<MuqattaatHubBadge> {
         ? (p.isDark ? const Color(0xFFE3F5F0) : const Color(0xFF133B34))
         : (p.isDark ? const Color(0xFFF6E6BC) : const Color(0xFF473314));
 
+    final isShuraSplit = widget.surahNumber == 42 && !widget.isWarsh;
     final words = letters.split(RegExp(r'[\s\u00A0]+')).where((w) => w.isNotEmpty).toList();
-    final isMultiWordAyah = words.length > 2;
+    final isMultiWordAyah = !isShuraSplit && words.length > 2;
     final openingWord = isMultiWordAyah ? words.first : letters;
     final restText = isMultiWordAyah ? words.sublist(1).join(' ') : '';
+
+    String? shuraV1;
+    String? shuraV2;
+    if (isShuraSplit) {
+      final raw1 = widget.verseMap[1]?.textUthmani.trim();
+      final raw2 = widget.verseMap[2]?.textUthmani.trim();
+      shuraV1 = raw1 != null ? _stripTrailingVerseMarker(raw1) : null;
+      shuraV2 = raw2 != null ? _stripTrailingVerseMarker(raw2) : null;
+    }
+
+    Widget buildStaticMultiWord() => Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(
+                text: openingWord,
+                style: TextStyle(
+                  fontFamily: widget.fontFamily,
+                  fontSize: 25,
+                  height: 1.7,
+                  fontWeight: FontWeight.w500,
+                  color: isPlaying ? p.playingGlow : gold,
+                ),
+              ),
+              TextSpan(
+                text: ' $restText',
+                style: TextStyle(
+                  fontFamily: widget.fontFamily,
+                  fontSize: 22,
+                  height: 1.85,
+                  fontWeight: FontWeight.w500,
+                  color: letterColor,
+                ),
+              ),
+            ],
+          ),
+          textAlign: TextAlign.center,
+        );
+
+    Widget buildMultiWordContent() {
+      final syncListenable = widget.activeWordSyncListenable;
+      if (isPlaying && syncListenable != null) {
+        return ValueListenableBuilder<WordSyncState?>(
+          valueListenable: syncListenable,
+          builder: (_, sync, _) {
+            if (sync == null) return buildStaticMultiWord();
+            return WordSyncText(
+              text: letters,
+              sync: sync,
+              palette: p,
+              fontFamily: widget.fontFamily,
+              fontSize: 22,
+              textColor: letterColor,
+              fontWeight: FontWeight.w600,
+              wordOffset: 0,
+            );
+          },
+        );
+      }
+      return buildStaticMultiWord();
+    }
+
+    Widget buildSingleWordContent() {
+      final baseSize = letters.length > 14 ? 22.0 : 27.0;
+      Widget buildStaticSingle() => Text(
+            letters,
+            textAlign: TextAlign.center,
+            textDirection: TextDirection.rtl,
+            style: TextStyle(
+              fontFamily: widget.fontFamily,
+              fontSize: baseSize,
+              height: 1.52,
+              fontWeight: FontWeight.w500,
+              color: letterColor,
+            ),
+          );
+
+      final syncListenable = widget.activeWordSyncListenable;
+      if (isPlaying && syncListenable != null) {
+        return ValueListenableBuilder<WordSyncState?>(
+          valueListenable: syncListenable,
+          builder: (_, sync, _) {
+            if (sync == null) return buildStaticSingle();
+            if (isShuraSplit &&
+                shuraV1 != null &&
+                shuraV1.isNotEmpty &&
+                shuraV2 != null &&
+                shuraV2.isNotEmpty) {
+              final highlightV1 = widget.playingVerse == null || widget.playingVerse == 1;
+              final highlightV2 = widget.playingVerse == 2;
+              return Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                textDirection: TextDirection.rtl,
+                spacing: 2,
+                runSpacing: 2,
+                children: [
+                  highlightV1
+                      ? WordSyncText(
+                          text: shuraV1,
+                          sync: sync,
+                          palette: p,
+                          fontFamily: widget.fontFamily,
+                          fontSize: baseSize,
+                          textColor: letterColor,
+                          fontWeight: FontWeight.w500,
+                        )
+                      : Text(
+                          shuraV1,
+                          textDirection: TextDirection.rtl,
+                          style: TextStyle(
+                            fontFamily: widget.fontFamily,
+                            fontSize: baseSize,
+                            height: 1.52,
+                            fontWeight: FontWeight.w500,
+                            color: letterColor.withValues(alpha: 0.65),
+                          ),
+                        ),
+                  Text(
+                    ' · ',
+                    textDirection: TextDirection.rtl,
+                    style: TextStyle(
+                      fontFamily: widget.fontFamily,
+                      fontSize: baseSize,
+                      height: 1.52,
+                      color: letterColor.withValues(alpha: 0.55),
+                    ),
+                  ),
+                  highlightV2
+                      ? WordSyncText(
+                          text: shuraV2,
+                          sync: sync,
+                          palette: p,
+                          fontFamily: widget.fontFamily,
+                          fontSize: baseSize,
+                          textColor: letterColor,
+                          fontWeight: FontWeight.w500,
+                        )
+                      : Text(
+                          shuraV2,
+                          textDirection: TextDirection.rtl,
+                          style: TextStyle(
+                            fontFamily: widget.fontFamily,
+                            fontSize: baseSize,
+                            height: 1.52,
+                            fontWeight: FontWeight.w500,
+                            color: letterColor.withValues(alpha: 0.65),
+                          ),
+                        ),
+                ],
+              );
+            }
+            return WordSyncText(
+              text: letters,
+              sync: sync,
+              palette: p,
+              fontFamily: widget.fontFamily,
+              fontSize: baseSize,
+              textColor: letterColor,
+              fontWeight: FontWeight.w500,
+            );
+          },
+        );
+      }
+      return buildStaticSingle();
+    }
 
     return MouseRegion(
       cursor: (widget.onTap != null || widget.onInspect != null)
@@ -207,33 +384,7 @@ class _MuqattaatHubBadgeState extends State<MuqattaatHubBadge> {
                               ),
                               child: Directionality(
                                 textDirection: TextDirection.rtl,
-                                child: Text.rich(
-                                  TextSpan(
-                                    children: [
-                                      TextSpan(
-                                        text: openingWord,
-                                        style: TextStyle(
-                                          fontFamily: widget.fontFamily,
-                                          fontSize: 25,
-                                          height: 1.7,
-                                          fontWeight: FontWeight.w500,
-                                          color: isPlaying ? p.playingGlow : gold,
-                                        ),
-                                      ),
-                                      TextSpan(
-                                        text: ' $restText',
-                                        style: TextStyle(
-                                          fontFamily: widget.fontFamily,
-                                          fontSize: 22,
-                                          height: 1.85,
-                                          fontWeight: FontWeight.w500,
-                                          color: letterColor,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  textAlign: TextAlign.center,
-                                ),
+                                child: buildMultiWordContent(),
                               ),
                             ),
                           ),
@@ -381,18 +532,7 @@ class _MuqattaatHubBadgeState extends State<MuqattaatHubBadge> {
                                 borderRadius: BorderRadius.circular(999),
                                 border: Border.all(color: innerBorder, width: 0.9),
                               ),
-                              child: Text(
-                                letters,
-                                textAlign: TextAlign.center,
-                                textDirection: TextDirection.rtl,
-                                style: TextStyle(
-                                  fontFamily: widget.fontFamily,
-                                  fontSize: letters.length > 14 ? 22 : 27,
-                                  height: 1.52,
-                                  fontWeight: FontWeight.w500,
-                                  color: letterColor,
-                                ),
-                              ),
+                              child: buildSingleWordContent(),
                             ),
                           ),
                         ),

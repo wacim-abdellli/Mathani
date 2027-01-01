@@ -1,6 +1,8 @@
+import 'package:ayah_atlas/data/services/word_timing_service.dart';
 import 'package:ayah_atlas/domain/models/quran_models.dart';
 import 'package:ayah_atlas/ui/core/theme.dart';
 import 'package:ayah_atlas/ui/core/widgets/muqattaat_hub_badge.dart';
+import 'package:ayah_atlas/ui/core/widgets/word_sync_text.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -135,5 +137,151 @@ void main() {
     await tester.tap(find.text('تفسير'));
     await tester.pumpAndSettle();
     expect(inspectCount, 1);
+  });
+
+  testWidgets('MuqattaatHubBadge renders live WordSyncText highlight for single-word, multi-word, and Surah 42', (tester) async {
+    // 1. Single-word Hafs (2:1 الم)
+    final syncSingle = ValueNotifier<WordSyncState?>(
+      const WordSyncState(wordNumber: 1, progress: 0.5, durationMs: 2400),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: Directionality(
+              textDirection: TextDirection.rtl,
+              child: MuqattaatHubBadge(
+                surahNumber: 2,
+                verseMap: const {
+                  1: CanonicalVerse(
+                    verseUid: 'hafs:2:1',
+                    editionId: 'kfgqpc_hafs',
+                    surahNumber: 2,
+                    verseNumber: 1,
+                    textUthmani: 'الٓمٓ\u00A0١',
+                    searchNormalized: 'الم',
+                    sha256VerseHash: 'test',
+                  ),
+                },
+                fontFamily: 'KFGQPCHafs',
+                palette: AtlasPalette.light,
+                isWarsh: false,
+                isPlaying: true,
+                playingVerse: 1,
+                activeWordSyncListenable: syncSingle,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byType(WordSyncText), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    syncSingle.dispose();
+
+    // 2. Multi-word Qalun/Warsh (2:1) advances from word 1 to word 2
+    final syncMulti = ValueNotifier<WordSyncState?>(
+      const WordSyncState(wordNumber: 1, progress: 0.4, durationMs: 2400),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 390,
+            child: Directionality(
+              textDirection: TextDirection.rtl,
+              child: MuqattaatHubBadge(
+                surahNumber: 2,
+                verseMap: const {
+                  1: CanonicalVerse(
+                    verseUid: 'qalun:2:1',
+                    editionId: 'kfgqpc-qalun-madani2-v1',
+                    surahNumber: 2,
+                    verseNumber: 1,
+                    textUthmani: 'أَلَٓمّٓ ذَٰلِكَ الْكِتَٰبُ لَا رَيْبَ\u00A0١',
+                    searchNormalized: 'الم ذلك الكتاب لا ريب',
+                    sha256VerseHash: 'test',
+                  ),
+                },
+                fontFamily: 'KFGQPCQaloon',
+                palette: AtlasPalette.light,
+                isWarsh: true,
+                isPlaying: true,
+                playingVerse: 1,
+                activeWordSyncListenable: syncMulti,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    var ws = tester.widget<WordSyncText>(find.byType(WordSyncText));
+    expect(ws.sync.wordNumber, 1);
+
+    syncMulti.value = const WordSyncState(wordNumber: 2, progress: 0.7, durationMs: 500);
+    await tester.pump();
+    ws = tester.widget<WordSyncText>(find.byType(WordSyncText));
+    expect(ws.sync.wordNumber, 2);
+    expect(tester.takeException(), isNull);
+    syncMulti.dispose();
+
+    // 3. Surah 42 split Hafs (42:1 حم, 42:2 عسق)
+    final syncShura = ValueNotifier<WordSyncState?>(
+      const WordSyncState(wordNumber: 1, progress: 0.6, durationMs: 2200),
+    );
+    const shuraMap = {
+      1: CanonicalVerse(
+        verseUid: 'hafs:42:1',
+        editionId: 'kfgqpc_hafs',
+        surahNumber: 42,
+        verseNumber: 1,
+        textUthmani: 'حمٓ\u00A0١',
+        searchNormalized: 'حم',
+        sha256VerseHash: 's42v1',
+      ),
+      2: CanonicalVerse(
+        verseUid: 'hafs:42:2',
+        editionId: 'kfgqpc_hafs',
+        surahNumber: 42,
+        verseNumber: 2,
+        textUthmani: 'عٓسٓقٓ\u00A0٢',
+        searchNormalized: 'عسق',
+        sha256VerseHash: 's42v2',
+      ),
+    };
+    Widget buildShura(int vNum) => MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: Directionality(
+                textDirection: TextDirection.rtl,
+                child: MuqattaatHubBadge(
+                  surahNumber: 42,
+                  verseMap: shuraMap,
+                  fontFamily: 'KFGQPCHafs',
+                  palette: AtlasPalette.light,
+                  isWarsh: false,
+                  isPlaying: true,
+                  playingVerse: vNum,
+                  activeWordSyncListenable: syncShura,
+                ),
+              ),
+            ),
+          ),
+        );
+
+    await tester.pumpWidget(buildShura(1));
+    await tester.pump();
+    var shuraWs = tester.widget<WordSyncText>(find.byType(WordSyncText));
+    expect(shuraWs.text, 'حمٓ');
+
+    syncShura.value = const WordSyncState(wordNumber: 1, progress: 0.8, durationMs: 3200);
+    await tester.pumpWidget(buildShura(2));
+    await tester.pump();
+    shuraWs = tester.widget<WordSyncText>(find.byType(WordSyncText));
+    expect(shuraWs.text, 'عٓسٓقٓ');
+    expect(tester.takeException(), isNull);
+    syncShura.dispose();
   });
 }
