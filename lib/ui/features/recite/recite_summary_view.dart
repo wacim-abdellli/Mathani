@@ -77,6 +77,33 @@ class ReciteSummaryView extends StatelessWidget {
           textAlign: TextAlign.center,
           style: AtlasTypography.body(p.textSecondary, size: 13),
         ),
+        if (ctrl.sessionElapsed > Duration.zero) ...[
+          const SizedBox(height: 6),
+          Center(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+              decoration: BoxDecoration(
+                color: p.bgElevated,
+                borderRadius: AtlasRadii.pillBorder,
+                border: Border.all(color: p.borderSubtle),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.timer_outlined, size: 13, color: p.textMuted),
+                  const SizedBox(width: 4),
+                  Text(
+                    'المدة: ${_formatElapsed(ctrl.sessionElapsed)}',
+                    style: AtlasTypography.caption(p.textSecondary).copyWith(
+                      fontSize: 11.2,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
         if (nextText != null) ...[
           const SizedBox(height: 10),
           Center(
@@ -243,6 +270,15 @@ class ReciteSummaryView extends StatelessWidget {
         ),
       ],
     );
+  }
+
+  String _formatElapsed(Duration d) {
+    final totalSec = d.inSeconds;
+    final h = totalSec ~/ 3600;
+    final m = (totalSec % 3600) ~/ 60;
+    final s = totalSec % 60;
+    String two(int n) => formatNum(n).padLeft(2, formatNum(0));
+    return h > 0 ? '${two(h)}:${two(m)}:${two(s)}' : '${two(m)}:${two(s)}';
   }
 
   Widget _scorePill(String label, int count, Color color) {

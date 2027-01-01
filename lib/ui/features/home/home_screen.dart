@@ -114,7 +114,11 @@ class HomeScreen extends StatelessWidget {
     );
   }
 
-  Future<void> _openReciteFor(BuildContext context, SurahTreeSpec surah) async {
+  Future<void> _openReciteFor(
+    BuildContext context,
+    SurahTreeSpec surah, {
+    bool startInReciteAnywhere = false,
+  }) async {
     final targetVerses = (vm.activeSurah.surahNumber == surah.surahNumber && vm.verses.isNotEmpty)
         ? vm.verses
         : await vm.loadCanonicalSurahReadOnly(surah.surahNumber);
@@ -125,6 +129,7 @@ class HomeScreen extends StatelessWidget {
       palette: p,
       spec: surah,
       verses: targetVerses,
+      startInReciteAnywhere: startInReciteAnywhere,
     );
   }
 
@@ -389,9 +394,9 @@ class HomeScreen extends StatelessWidget {
               child: _hubCard(
                 icon: Icons.mic_rounded,
                 title: 'التسميع الذكي',
-                subtitle: 'تسميع غيبًا بلا إنترنت',
+                subtitle: 'اقرأ أي آية — تعرّف تلقائي بلا إنترنت',
                 colorKey: ThematicColorKey.deepGold,
-                onTap: () => _openReciteFor(context, lastSu),
+                onTap: () => _openReciteFor(context, lastSu, startInReciteAnywhere: true),
               ),
             ),
             const SizedBox(width: 10),

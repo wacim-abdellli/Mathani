@@ -28,6 +28,7 @@ class ReciteMushafStage extends StatefulWidget {
     required this.scrollController,
     required this.onInspectFlag,
     required this.onInspectAyah,
+    this.onLongPressAyah,
     this.pastMistakeVerses = const {},
   });
 
@@ -36,6 +37,7 @@ class ReciteMushafStage extends StatefulWidget {
   final ScrollController scrollController;
   final void Function(CanonicalVerse verse, AyahFlagInfo flag) onInspectFlag;
   final void Function(CanonicalVerse verse) onInspectAyah;
+  final void Function(CanonicalVerse verse, int index)? onLongPressAyah;
   final Set<int> pastMistakeVerses;
 
   @override
@@ -355,16 +357,20 @@ class _ReciteMushafStageState extends State<ReciteMushafStage> {
       ),
     );
 
-    if (!canTapAyah) return content;
+    final hasLongPress = widget.onLongPressAyah != null;
+    if (!canTapAyah && !hasLongPress) return content;
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
-      onTap: () {
-        if (isNoted) {
-          widget.onInspectAyah(verse);
-        } else {
-          ctrl.selectAyahIndex(index);
-        }
-      },
+      onTap: canTapAyah
+          ? () {
+              if (isNoted) {
+                widget.onInspectAyah(verse);
+              } else {
+                ctrl.selectAyahIndex(index);
+              }
+            }
+          : null,
+      onLongPress: hasLongPress ? () => widget.onLongPressAyah!(verse, index) : null,
       child: content,
     );
   }

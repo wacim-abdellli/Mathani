@@ -30,6 +30,7 @@ Future<void> showReciteSheet({
   int? initialBranchIndex,
   SurahTreeSpec? spec,
   List<CanonicalVerse>? verses,
+  bool startInReciteAnywhere = false,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -45,6 +46,7 @@ Future<void> showReciteSheet({
       initialBranchIndex: initialBranchIndex,
       specOverride: spec,
       versesOverride: verses,
+      startInReciteAnywhere: startInReciteAnywhere,
     ),
   );
 }
@@ -56,6 +58,7 @@ class _ReciteSheetBody extends StatefulWidget {
     this.initialBranchIndex,
     this.specOverride,
     this.versesOverride,
+    this.startInReciteAnywhere = false,
   });
 
   final AppViewModel vm;
@@ -63,6 +66,7 @@ class _ReciteSheetBody extends StatefulWidget {
   final int? initialBranchIndex;
   final SurahTreeSpec? specOverride;
   final List<CanonicalVerse>? versesOverride;
+  final bool startInReciteAnywhere;
 
   @override
   State<_ReciteSheetBody> createState() => _ReciteSheetBodyState();
@@ -83,6 +87,7 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
       initialBranchIndex: widget.initialBranchIndex,
       specOverride: widget.specOverride,
       versesOverride: widget.versesOverride,
+      startInReciteAnywhere: widget.startInReciteAnywhere,
     );
     _ctrl.addListener(_onCtrlChanged);
     WidgetsBinding.instance.addObserver(this);
@@ -121,7 +126,17 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
     super.dispose();
   }
 
+  String _formatTimer(Duration d) {
+    final totalSec = d.inSeconds;
+    final h = totalSec ~/ 3600;
+    final m = (totalSec % 3600) ~/ 60;
+    final s = totalSec % 60;
+    String two(int n) => formatNum(n).padLeft(2, formatNum(0));
+    return h > 0 ? '${two(h)}:${two(m)}:${two(s)}' : '${two(m)}:${two(s)}';
+  }
+
   String _shortScopeLabel() {
+    if (_ctrl.isReciteAnywhereWaiting) return 'أي موضع';
     switch (_ctrl.scopeKind) {
       case ReciteScopeKind.fullSurah:
         return 'السورة كاملة';
@@ -227,7 +242,9 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                         const SizedBox(width: 6),
                         Flexible(
                           child: Text(
-                            _ctrl.currentSpec.nameAr,
+                            _ctrl.isReciteAnywhereWaiting
+                                ? 'تعرّف تلقائي'
+                                : _ctrl.currentSpec.nameAr,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -307,18 +324,52 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
               child: Row(
                 children: [
                   Text(
-                    modeHint,
+                    _ctrl.isReciteAnywhereWaiting ? 'تعرّف تلقائي بلا إنترنت' : modeHint,
                     style: AtlasTypography.caption(p.textMuted).copyWith(fontSize: 10.6),
                   ),
-                  const Spacer(),
-                  Text(
-                    'الآية ${formatNum(_ctrl.activeIdx + 1)} من ${formatNum(verses.length)}',
-                    style: TextStyle(
-                      fontSize: 10.8,
-                      fontWeight: FontWeight.w700,
-                      color: hasPassed ? green : p.textSecondary,
-                    ),
+                  const SizedBox(width: 8),
+                  ValueListenableBuilder<Duration>(
+                    valueListenable: _ctrl.sessionElapsedNotifier,
+                    builder: (_, elapsed, _) {
+                      if (elapsed <= Duration.zero && !_ctrl.isListening) {
+                        return const SizedBox.shrink();
+                      }
+                      return Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: p.bgElevated,
+                          borderRadius: AtlasRadii.pillBorder,
+                          border: Border.all(color: p.borderSubtle.withValues(alpha: 0.7)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.timer_outlined, size: 11, color: p.textMuted),
+                            const SizedBox(width: 3),
+                            Text(
+                              _formatTimer(elapsed),
+                              style: TextStyle(
+                                fontSize: 10.2,
+                                fontWeight: FontWeight.w700,
+                                color: p.textSecondary,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
                   ),
+                  const Spacer(),
+                  if (!_ctrl.isReciteAnywhereWaiting)
+                    Text(
+                      'الآية ${formatNum(_ctrl.activeIdx + 1)} من ${formatNum(verses.length)}',
+                      style: TextStyle(
+                        fontSize: 10.8,
+                        fontWeight: FontWeight.w700,
+                        color: hasPassed ? green : p.textSecondary,
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -558,7 +609,9 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                     verse: v,
                   ),
                 )
-              : (_ctrl.canvasStyle == ReciteCanvasStyle.mushafFlow
+              : _ctrl.isReciteAnywhereWaiting
+                  ? _buildReciteAnywhereStage()
+                  : (_ctrl.canvasStyle == ReciteCanvasStyle.mushafFlow
                   ? ReciteMushafStage(
                       ctrl: _ctrl,
                       palette: p,
@@ -577,6 +630,7 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                         palette: p,
                         verse: v,
                       ),
+                      onLongPressAyah: _openAyahQuickActionsSheet,
                     )
                   : ReciteAyahStage(
                       ctrl: _ctrl,
@@ -620,7 +674,10 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
             _ctrl.audioHealthStatus != AudioHealthStatus.good &&
             (_ctrl.isListening || _ctrl.isEvaluating))
           _buildAudioHealthBanner(),
+        if (!_ctrl.showResults && _ctrl.detectCandidates.isNotEmpty)
+          _buildDisambiguationBar(),
         if (!_ctrl.showResults &&
+            !_ctrl.isReciteAnywhereWaiting &&
             _ctrl.canvasStyle == ReciteCanvasStyle.mushafFlow &&
             _ctrl.activeVerse != null &&
             _ctrl.resultFor(_ctrl.activeVerse!.verseNumber)?.isActiveNote == true)
@@ -628,6 +685,239 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
         if (!_ctrl.showResults && !_ctrl.isSelfReciteMode) _buildQuietStatusStrip(),
         if (!_ctrl.showResults) _buildBottomDock(),
       ],
+    );
+  }
+
+  Widget _buildReciteAnywhereStage() {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 92,
+              height: 92,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: p.brandAccent.withValues(alpha: p.isDark ? 0.14 : 0.10),
+                border: Border.all(
+                  color: p.brandAccent.withValues(alpha: 0.42),
+                  width: 1.4,
+                ),
+              ),
+              child: MushafMiniQuranIcon(
+                size: 52,
+                primaryColor: p.brandPrimary,
+                accentColor: p.brandAccent,
+                pageColor: p.bgSurface,
+              ),
+            ),
+            const SizedBox(height: 18),
+            Text(
+              'اقرأ من أي موضع',
+              textAlign: TextAlign.center,
+              style: AtlasTypography.cardTitle(p.textPrimary).copyWith(fontSize: 20),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'اقرأ أي آية من القرآن الكريم... وسأنتقل إلى موضعها فورًا',
+              textAlign: TextAlign.center,
+              style: AtlasTypography.body(p.textSecondary, size: 13.8),
+            ),
+            const SizedBox(height: 16),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final ex in const ['البقرة ٤', 'يس ١', 'الملك ١'])
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: p.bgElevated,
+                      borderRadius: AtlasRadii.pillBorder,
+                      border: Border.all(color: p.borderSubtle),
+                    ),
+                    child: Text(
+                      ex,
+                      style: TextStyle(
+                        fontSize: 11.8,
+                        fontWeight: FontWeight.w700,
+                        color: p.textSecondary,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 20),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: p.brandPrimary,
+                side: BorderSide(color: p.borderStrong.withValues(alpha: 0.65)),
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                shape: RoundedRectangleBorder(borderRadius: AtlasRadii.pillBorder),
+              ),
+              onPressed: () => _openRecitePickerSheet(initialTab: 0),
+              icon: const Icon(Icons.menu_book_rounded, size: 18),
+              label: const Text(
+                'اختيار السورة يدويًا',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDisambiguationBar() {
+    final cands = _ctrl.detectCandidates;
+    if (cands.isEmpty) return const SizedBox.shrink();
+    String surahNameFor(int sNum) {
+      for (final e in widget.vm.surahCatalog) {
+        if (e.surahNumber == sNum) return e.nameAr;
+      }
+      return 'سورة ${formatNum(sNum)}';
+    }
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 9),
+      decoration: BoxDecoration(
+        color: p.brandAccent.withValues(alpha: p.isDark ? 0.14 : 0.09),
+        borderRadius: BorderRadius.circular(AtlasRadii.lg),
+        border: Border.all(color: p.brandAccent.withValues(alpha: 0.48)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.auto_awesome_rounded, size: 15, color: p.brandAccent),
+              const SizedBox(width: 6),
+              Text(
+                'أي موضع تقصد؟',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  color: p.textPrimary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final c in cands)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 7),
+                    child: ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      backgroundColor: p.bgSurface,
+                      side: BorderSide(color: p.brandAccent.withValues(alpha: 0.50)),
+                      label: Text(
+                        '${surahNameFor(c.surah)} • آية ${formatNum(c.ayah)}',
+                        style: TextStyle(
+                          fontSize: 11.8,
+                          fontWeight: FontWeight.w800,
+                          color: p.textPrimary,
+                        ),
+                      ),
+                      onPressed: () => unawaited(_ctrl.selectDetectedCandidate(c)),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openAyahQuickActionsSheet(CanonicalVerse verse, int index) async {
+    final sNum = _ctrl.currentSpec.surahNumber;
+    final bookmarked = widget.vm.isBookmarked(sNum, verse.verseNumber);
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: p.bgSurface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AtlasRadii.xl)),
+      ),
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: p.borderSubtle,
+                    borderRadius: AtlasRadii.pillBorder,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '${_ctrl.currentSpec.nameAr} • الآية ${formatNum(verse.verseNumber)}',
+                style: AtlasTypography.cardTitle(p.textPrimary).copyWith(fontSize: 15.5),
+              ),
+              const SizedBox(height: 8),
+              ListTile(
+                shape: RoundedRectangleBorder(borderRadius: AtlasRadii.mdBorder),
+                leading: Icon(Icons.play_circle_outline_rounded, color: p.brandPrimary),
+                title: const Text(
+                  'ابدأ التسميع من هذه الآية',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _ctrl.selectAyahIndex(index);
+                },
+              ),
+              ListTile(
+                shape: RoundedRectangleBorder(borderRadius: AtlasRadii.mdBorder),
+                leading: Icon(Icons.volume_up_rounded, color: p.brandAccent),
+                title: const Text(
+                  'استمع للقارئ',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  unawaited(_ctrl.playQariForAyah(verse.verseNumber));
+                },
+              ),
+              ListTile(
+                shape: RoundedRectangleBorder(borderRadius: AtlasRadii.mdBorder),
+                leading: Icon(
+                  bookmarked ? Icons.bookmark_remove_rounded : Icons.bookmark_add_outlined,
+                  color: p.brandAccent,
+                ),
+                title: Text(
+                  bookmarked ? 'إزالة العلامة المرجعية' : 'حفظ كعلامة مرجعية',
+                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  unawaited(widget.vm.toggleBookmark(
+                    surahNumber: sNum,
+                    verseNumber: verse.verseNumber,
+                  ));
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -838,7 +1128,26 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
     final finished = _ctrl.isSessionFinished;
     final green = TajweedColors.verifiedGreen(p);
     final red = TajweedColors.mistakeRed(p);
-    final isVisible = _ctrl.hidePolicy == ReciteHidePolicy.visible;
+    final (hideIcon, hideLabel, hideActive, nextHidePolicy) = switch (_ctrl.hidePolicy) {
+      ReciteHidePolicy.revealSettled => (
+          Icons.visibility_off_rounded,
+          'كشف بالكلام',
+          true,
+          ReciteHidePolicy.fullyHidden,
+        ),
+      ReciteHidePolicy.fullyHidden => (
+          Icons.lock_outline_rounded,
+          'مخفي كامل',
+          true,
+          ReciteHidePolicy.visible,
+        ),
+      ReciteHidePolicy.visible => (
+          Icons.visibility_rounded,
+          'ظاهر',
+          false,
+          ReciteHidePolicy.revealSettled,
+        ),
+    };
     final activeHasRed = _ctrl.activeVerse != null &&
         _ctrl.resultFor(_ctrl.activeVerse!.verseNumber)?.isActiveNote == true;
 
@@ -896,12 +1205,10 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                                 label: const Text('تحقّق', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800)),
                               )
                             : _dockSidePill(
-                                icon: isVisible ? Icons.visibility_rounded : Icons.visibility_off_rounded,
-                                label: isVisible ? 'ظاهر' : 'كلمة بكلمة',
-                                active: !isVisible,
-                                onTap: () => _ctrl.setHidePolicy(
-                                  isVisible ? ReciteHidePolicy.revealSettled : ReciteHidePolicy.visible,
-                                ),
+                                icon: hideIcon,
+                                label: hideLabel,
+                                active: hideActive,
+                                onTap: () => _ctrl.setHidePolicy(nextHidePolicy),
                               ),
                       ),
                     ),
@@ -1424,6 +1731,24 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                   const Divider(height: 22),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
+                    title: const Text('التعرّف التلقائي على الآية',
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                    subtitle: const Text('ينتقل تلقائيًا إلى الآية التي تتلوها من أي سورة',
+                        style: TextStyle(fontSize: 11)),
+                    value: _ctrl.autoDetectAyah,
+                    onChanged: _ctrl.setAutoDetectAyah,
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('اهتزاز لطيف عند الملاحظة',
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                    subtitle: const Text('تنبيه بالاهتزاز عند رصد ملاحظة في التلاوة',
+                        style: TextStyle(fontSize: 11)),
+                    value: _ctrl.hapticOnMistake,
+                    onChanged: _ctrl.setHapticOnMistake,
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
                     title: const Text('فحص وقفات الآيات الطويلة',
                         style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
                     subtitle: const Text('يتحقّق تلقائيًا عند وقفات التنفّس دون انتظار نهاية الآية',
@@ -1701,6 +2026,16 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                         controller: sc,
                         padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),
                         children: [
+                          _scopeCard(
+                            badge: '✦',
+                            title: 'اقرأ من أي موضع (تعرّف تلقائي)',
+                            subtitle: 'ابدأ التلاوة من أي آية في القرآن وسأنتقل إليها تلقائيًا',
+                            selected: _ctrl.isReciteAnywhereWaiting,
+                            onTap: () {
+                              Navigator.pop(ctx);
+                              unawaited(_ctrl.enterReciteAnywhereMode());
+                            },
+                          ),
                           if (widget.vm.mistakeVersesInSurah(_ctrl.currentSpec.surahNumber).isNotEmpty)
                             _scopeCard(
                               badge: '!',
