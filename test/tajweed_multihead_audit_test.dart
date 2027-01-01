@@ -250,6 +250,7 @@ void main() {
       const realSha = '747b7b4cff040efbd46b2ef709f9344c35771b109a4ca1bee1e52b65a5bd991c';
       expect(MeasuredMultiHeadProfiles.forModel(realSha, 'c8_l64'), isNotNull);
       expect(MeasuredMultiHeadProfiles.forModel(realSha, 'c16_l64'), isNotNull);
+      expect(MeasuredMultiHeadProfiles.forModel(realSha, 'c24_l256'), isNotNull);
 
       const cleanIds = [
         'c16_l64/Husary_001001',
@@ -360,6 +361,30 @@ void main() {
       );
       expect(
         auditSwap.flags.any((f) => f.kind == MultiHeadFlagKind.wordSub && f.wordIndex == 2),
+        isTrue,
+      );
+
+      // Same synthetic swap must activate and fire under measured `c24_l256` profile.
+      final baseSwapC24 = TajweedFeedbackEngine.evaluate(
+        input: EngineInput(
+          units: [...w0, 1, ...w1, 1, ...yuqinun],
+          words: [for (final _ in w0) 0, 0, for (final _ in w1) 1, 1, for (final _ in yuqinun) 2],
+        ),
+        heads: {'log_probs': spokenHead, 'inter1_log_probs': spokenHead},
+        calibrationJson: baseCalJson,
+        context: 'c24_l256',
+        computeMadd: false,
+        computeAttrs: false,
+      );
+      final auditSwapC24 = TajweedMultiHeadAudit.analyze(
+        baseResult: baseSwapC24,
+        heads: {'log_probs': spokenHead, 'inter1_log_probs': spokenHead},
+        calibrationSha256: realSha,
+        context: 'c24_l256',
+      );
+      expect(auditSwapC24.profileActive, isTrue);
+      expect(
+        auditSwapC24.flags.any((f) => f.kind == MultiHeadFlagKind.wordSub && f.wordIndex == 2),
         isTrue,
       );
     });

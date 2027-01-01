@@ -699,6 +699,15 @@ class MeasuredMultiHeadProfiles {
   /// - `word_del`: clean/phone max minHeads = -17.76 vs skip min +44.97 (mean +50.73)
   ///   -> cutoff 12.0 / 16.0 gives 0/28 (0.0%) unseen FAR, 10/10 (100.0%) recall.
   /// - `siteConfirm` kept disabled (base `strict` caught 12/12 single-unit mutations).
+  ///
+  /// `c24_l256` additionally measured on 2027-01-01 on the same 28 unseen takes
+  /// (`i4WordBarMax = 0.00000`, `cleanBaseFlags = 0`, `breaches = 0`):
+  /// - `wrong_ayah`: clean/phone max gapMin3 = 0.000 (tot 0.00) vs wrong min 5.14 (tot 93.95)
+  ///   -> cutoff 1.50 / 20.0 gives 0/28 (0.0%) unseen FAR, 16/16 (100.0%) recall.
+  /// - `word_sub`: clean/phone max minHeads = -8.63 (mean -6.33) vs swap min +26.02 (mean +38.20)
+  ///   -> cutoff 12.0 / 16.0 gives 0/28 (0.0%) unseen FAR, 12/12 (100.0%) recall.
+  /// - `word_del`: clean/phone max minHeads = -20.15 (mean -14.17) vs skip min +35.35 (mean +43.15)
+  ///   -> cutoff 12.0 / 16.0 gives 0/28 (0.0%) unseen FAR, 10/10 (100.0%) recall.
   static const List<MeasuredMultiHeadProfile> _profiles = [
     MeasuredMultiHeadProfile(
       calibrationSha256: '747b7b4cff040efbd46b2ef709f9344c35771b109a4ca1bee1e52b65a5bd991c',
@@ -715,6 +724,18 @@ class MeasuredMultiHeadProfiles {
     MeasuredMultiHeadProfile(
       calibrationSha256: '747b7b4cff040efbd46b2ef709f9344c35771b109a4ca1bee1e52b65a5bd991c',
       context: 'c16_l64',
+      wrongAyahHeads: ['log_probs', 'inter1_log_probs', 'inter4_log_probs'],
+      wrongAyahGapPerUnitMin: 1.50,
+      wrongAyahGapTotalMin: 20.0,
+      wordDelMinHeads: 12.0,
+      wordDelMeanHeads: 16.0,
+      wordSubMinHeads: 12.0,
+      wordSubMeanHeads: 16.0,
+      siteConfirmEnabled: false,
+    ),
+    MeasuredMultiHeadProfile(
+      calibrationSha256: '747b7b4cff040efbd46b2ef709f9344c35771b109a4ca1bee1e52b65a5bd991c',
+      context: 'c24_l256',
       wrongAyahHeads: ['log_probs', 'inter1_log_probs', 'inter4_log_probs'],
       wrongAyahGapPerUnitMin: 1.50,
       wrongAyahGapTotalMin: 20.0,
