@@ -1,3 +1,4 @@
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -13,6 +14,13 @@ QuranAyahLocator buildQuranAyahLocatorFromRecords(
   List<({int surah, int ayah, String text})> records,
 ) =>
     QuranAyahLocator.fromCompactRecords(records);
+
+/// Runs [buildQuranAyahLocatorFromRecords] inside a clean background isolate
+/// with zero enclosing instance scope (never captures `this` / `AudioPlayer`).
+Future<QuranAyahLocator> buildQuranAyahLocatorInIsolate(
+  List<({int surah, int ayah, String text})> records,
+) =>
+    Isolate.run(() => buildQuranAyahLocatorFromRecords(records));
 
 /// One ranked match candidate returned by [QuranAyahLocator].
 class AyahLocateCandidate {

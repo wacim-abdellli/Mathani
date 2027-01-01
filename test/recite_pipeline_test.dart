@@ -22,6 +22,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:quranlab_tajweedformer/quranlab_tajweedformer.dart';
 
 class _TestCanonicalService implements CanonicalAssetService {
+  _TestCanonicalService({this.locatorRecords = const []});
+  final List<({int surah, int ayah, String text})> locatorRecords;
+
   @override
   Future<List<SurahCatalogEntry>> loadSurahCatalog() async => const [];
   @override
@@ -31,7 +34,8 @@ class _TestCanonicalService implements CanonicalAssetService {
   @override
   Future<List<CanonicalVerse>> loadAllEditionVerses(String editionId) async => const [];
   @override
-  Future<List<({int surah, int ayah, String text})>> loadHafsLocatorRecords(String editionId) async => const [];
+  Future<List<({int surah, int ayah, String text})>> loadHafsLocatorRecords(String editionId) async =>
+      locatorRecords;
 }
 
 class _TestAudioService implements AudioPlaybackService {
@@ -1038,6 +1042,62 @@ void main() {
       expect(ctrl.activeIdx, 1);
       expect(ctrl.activeVerse?.verseNumber, 2);
       expect(ctrl.availableResumeVerse, isNull);
+      ctrl.dispose();
+    });
+  });
+
+  group('Recite Anywhere isolate warm-up regression', () {
+    test('ReciteController warms QuranAyahLocator in a background isolate without capturing this/AudioPlayer', () async {
+      final vm = AppViewModel(
+        canonicalService: _TestCanonicalService(
+          locatorRecords: const [
+            (surah: 1, ayah: 1, text: 'بِسۡمِ ٱللَّهِ ٱلرَّحۡمَٰنِ ٱلرَّحِيمِ'),
+            (surah: 2, ayah: 4, text: 'وَٱلَّذِينَ يُؤۡمِنُونَ بِمَآ أُنزِلَ إِلَيۡكَ وَمَآ أُنزِلَ مِن قَبۡلِكَ'),
+            (surah: 112, ayah: 1, text: 'قُلۡ هُوَ ٱللَّهُ أَحَدٌ'),
+          ],
+        ),
+        audioService: _TestAudioService(),
+        storageService: InMemoryLocalStorageService(),
+      );
+      final spec = SurahTreeSpec(
+        surahNumber: 1,
+        nameAr: 'الفاتحة',
+        subtitleAr: '',
+        centralThemeAr: '',
+        hafsCount: 1,
+        warshCount: 1,
+        branches: [
+          TreeBranch(
+            branchId: 's1_b1',
+            titleAr: 'الفاتحة',
+            hintAr: '',
+            colorKey: ThematicColorKey.deepGold,
+            headerCue: AyahCueKind.emphasisCheck,
+            hafsRange: (1, 1),
+            warshRange: (1, 1),
+            blocks: const [],
+          ),
+        ],
+      );
+      final ctrl = ReciteController(
+        vm: vm,
+        specOverride: spec,
+        versesOverride: const [
+          CanonicalVerse(
+            verseUid: '1:1',
+            editionId: kHafsEditionId,
+            surahNumber: 1,
+            verseNumber: 1,
+            textUthmani: 'بِسۡمِ ٱللَّهِ ٱلرَّحۡمَٰنِ ٱلرَّحِيمِ',
+            searchNormalized: 'بسم الله الرحمان الرحيم',
+            sha256VerseHash: 'h1',
+          ),
+        ],
+        startInReciteAnywhere: true,
+      );
+      await ctrl.retryWarmLocator();
+      expect(ctrl.isLocatorReady, isTrue);
+      expect(ctrl.locatorLoadFailed, isFalse);
       ctrl.dispose();
     });
   });

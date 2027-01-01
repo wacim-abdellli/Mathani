@@ -726,7 +726,47 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
               textAlign: TextAlign.center,
               style: AtlasTypography.body(p.textSecondary, size: 13.8),
             ),
-            if (!_ctrl.isLocatorReady) ...[
+            if (!_ctrl.isLocatorReady && _ctrl.locatorLoadFailed) ...[
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                decoration: BoxDecoration(
+                  color: TajweedColors.mistakeRed(p).withValues(alpha: p.isDark ? 0.16 : 0.08),
+                  borderRadius: AtlasRadii.pillBorder,
+                  border: Border.all(
+                    color: TajweedColors.mistakeRed(p).withValues(alpha: 0.45),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.error_outline_rounded, size: 15, color: TajweedColors.mistakeRed(p)),
+                    const SizedBox(width: 7),
+                    Text(
+                      'تعذّر تجهيز فهرس الآيات',
+                      style: TextStyle(
+                        fontSize: 11.6,
+                        fontWeight: FontWeight.w700,
+                        color: TajweedColors.mistakeRed(p),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        foregroundColor: p.brandPrimary,
+                      ),
+                      onPressed: () => unawaited(_ctrl.retryWarmLocator()),
+                      child: const Text(
+                        'إعادة المحاولة',
+                        style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ] else if (!_ctrl.isLocatorReady) ...[
               const SizedBox(height: 14),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),

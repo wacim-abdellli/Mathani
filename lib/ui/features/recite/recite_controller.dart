@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -153,6 +152,7 @@ class ReciteController extends ChangeNotifier {
   bool _hapticOnMistake = true;
   bool _reciteAnywhereWaiting = false;
   bool _autoDetectBusy = false;
+  bool _locatorFailed = false;
   List<AyahLocateCandidate> _detectCandidates = const [];
   ReciteCanvasStyle _canvasStyle = ReciteCanvasStyle.mushafFlow;
   double _mushafFontScale = 1.0;
@@ -272,6 +272,7 @@ class ReciteController extends ChangeNotifier {
   bool get hapticOnMistake => _hapticOnMistake;
   bool get isReciteAnywhereWaiting => _reciteAnywhereWaiting;
   bool get isLocatorReady => _sharedLocator != null;
+  bool get locatorLoadFailed => _locatorFailed;
   List<AyahLocateCandidate> get detectCandidates => _detectCandidates;
   Duration get sessionElapsed => sessionElapsedNotifier.value;
   ReciteCanvasStyle get canvasStyle => _canvasStyle;
@@ -713,10 +714,13 @@ class ReciteController extends ChangeNotifier {
     _safeNotify();
   }
 
+  Future<void> retryWarmLocator() => _warmLocator();
+
   Future<void> _warmLocator() {
     if (_sharedLocator != null || !isHafs) return Future<void>.value();
     final existing = _locatorWarmFuture;
     if (existing != null) return existing;
+    _locatorFailed = false;
     final future = () async {
       try {
         final sw = Stopwatch()..start();
@@ -733,15 +737,25 @@ class ReciteController extends ChangeNotifier {
                 ),
           ];
         }
-        if (records.isEmpty || _sharedLocator != null) return;
-        final built = await Isolate.run(() => buildQuranAyahLocatorFromRecords(records));
+        if (_sharedLocator != null) return;
+        if (records.isEmpty) {
+          _locatorFailed = true;
+          return;
+        }
+        QuranAyahLocator built;
+        try {
+          built = await buildQuranAyahLocatorInIsolate(records);
+        } catch (isoErr) {
+          debugPrint('[AUTO-DETECT] isolate build fallback to sync: $isoErr');
+          built = buildQuranAyahLocatorFromRecords(records);
+        }
         sw.stop();
         _sharedLocator = built;
+        _locatorFailed = false;
         debugPrint(
           '[AUTO-DETECT] locator ready: ${built.entryCount} verses in ${sw.elapsedMilliseconds}ms',
         );
         if (_disposed) return;
-        _safeNotify();
         if (_reciteAnywhereWaiting &&
             _isListening &&
             _lastTokens.isNotEmpty &&
@@ -749,9 +763,11 @@ class ReciteController extends ChangeNotifier {
           _runReciteAnywhereLocate(_lastTokens, _takeEpoch, isPaused: !_isSpeaking);
         }
       } catch (e) {
+        _locatorFailed = true;
         debugPrint('[AUTO-DETECT] locator warm-up failed: $e');
       } finally {
         _locatorWarmFuture = null;
+        _safeNotify();
       }
     }();
     _locatorWarmFuture = future;
