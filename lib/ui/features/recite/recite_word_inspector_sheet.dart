@@ -152,30 +152,15 @@ class _WordInspectorBody extends StatelessWidget {
                         accent: accent,
                         green: green,
                       ),
-                    ] else if (flag?.expectedArabic != null && flag?.heardArabic != null) ...[
+                    ] else if (flag != null && !flag!.isWholeAyah) ...[
                       const SizedBox(height: 8),
                       Divider(height: 1, color: accent.withValues(alpha: 0.28)),
                       const SizedBox(height: 8),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                        children: [
-                          _comparisonPill('المتوقّع', flag!.expectedArabic!, green),
-                          Icon(Icons.compare_arrows_rounded, size: 18, color: p.textMuted),
-                          _comparisonPill('المسموع', flag!.heardArabic!, accent),
-                        ],
+                      Text(
+                        'ملاحظة في ${flag!.shortTagAr} — استمع لتسجيلك ثم للقارئ لمقارنة النطق.',
+                        textAlign: TextAlign.center,
+                        style: AtlasTypography.caption(p.textSecondary),
                       ),
-                      if (flag?.detailArabic != null) ...[
-                        const SizedBox(height: 6),
-                        Text(
-                          'الموضع: ${flag!.detailArabic!}',
-                          textDirection: TextDirection.rtl,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                            color: p.textSecondary,
-                          ),
-                        ),
-                      ],
                     ] else if (res != null && res.heardArabic.isNotEmpty) ...[
                       const SizedBox(height: 6),
                       Text(
@@ -197,34 +182,6 @@ class _WordInspectorBody extends StatelessWidget {
                 ctrl: ctrl,
                 verseNumber: verse.verseNumber,
                 p: p,
-              ),
-            ],
-            if (res != null && res.heardArabic.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: p.bgElevated.withValues(alpha: p.isDark ? 0.42 : 0.62),
-                  borderRadius: AtlasRadii.mdBorder,
-                  border: Border.all(color: p.borderSubtle),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      'ما سمعتُه في الآية كاملة:',
-                      style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: p.textMuted),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      res.heardArabic,
-                      textDirection: TextDirection.rtl,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 14, height: 1.5, color: p.textPrimary),
-                    ),
-                  ],
-                ),
               ),
             ],
             const SizedBox(height: 14),
@@ -329,29 +286,6 @@ class _WordInspectorBody extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-
-  Widget _comparisonPill(String label, String text, Color color) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(label, style: TextStyle(fontSize: 10, color: p.textMuted, fontWeight: FontWeight.w600)),
-        const SizedBox(height: 2),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: p.isDark ? 0.20 : 0.12),
-            borderRadius: AtlasRadii.pillBorder,
-            border: Border.all(color: color.withValues(alpha: 0.55)),
-          ),
-          child: Text(
-            text,
-            textDirection: TextDirection.rtl,
-            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: color),
-          ),
-        ),
-      ],
     );
   }
 }

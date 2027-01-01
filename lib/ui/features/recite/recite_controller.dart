@@ -2151,7 +2151,7 @@ class ReciteController extends ChangeNotifier {
         _resultsByVerse.isEmpty &&
         _sharedLocator != null &&
         (place.isUnmatchedSpeech || place.followedWordCount == 0) &&
-        meaningfulCount >= 10) {
+        meaningfulCount >= 6) {
       final loc = _sharedLocator!.locate(
         decoded.tokens,
         preferredSurah: _currentSpec.surahNumber,
@@ -2162,15 +2162,30 @@ class ReciteController extends ChangeNotifier {
           unawaited(_adoptDetectedAyah(em, epoch));
           return;
         }
-      } else if (loc.needsDisambiguation) {
+      } else if (loc.needsDisambiguation || loc.shouldShowCandidates) {
         _detectCandidates = loc.candidates;
         _safeNotify();
       }
     }
 
     // 1. Calm jump detection (only when multi-word jump confirmed).
+    // Before any ayah is completed in this session, smoothly follow where the
+    // learner started instead of flagging Ayah 1 in red!
     if (place.status == PlaceStatus.jumpedAhead && place.nextAyahIdx != null) {
       final jumpedVerse = activeVerses[place.nextAyahIdx!].verseNumber;
+      if (_resultsByVerse.isEmpty && _autoDetectAyah && isHafs && !_selfReciteMode) {
+        unawaited(_adoptDetectedAyah(
+          AyahLocateCandidate(
+            surah: _currentSpec.surahNumber,
+            ayah: jumpedVerse,
+            similarity: 1.0,
+            matchedPrefixLen: 0,
+            candidateLen: 0,
+          ),
+          epoch,
+        ));
+        return;
+      }
       unawaited(_handleJumpedAyah(jumpedVerse, epoch));
       return;
     }
@@ -2227,6 +2242,35 @@ class ReciteController extends ChangeNotifier {
             (_lastMeaningfulTokenCount >= 6 &&
                 ((place?.followedWordCount ?? 0) == 0 ||
                     (phCount >= 3 && wordsCoveredInTake <= 0))));
+
+    // Before completing any ayah, try a relaxed pause-time auto-detect on unmatched
+    // speech so reciting a short or different ayah jumps smoothly instead of flagging red.
+    if (!_reciteAnywhereWaiting &&
+        _resultsByVerse.isEmpty &&
+        _autoDetectAyah &&
+        isHafs &&
+        !_selfReciteMode &&
+        !_autoDetectBusy &&
+        _sharedLocator != null &&
+        isUnmatched &&
+        !isSpeech &&
+        _lastTokens.isNotEmpty) {
+      final loc = _sharedLocator!.locate(
+        _lastTokens,
+        preferredSurah: _currentSpec.surahNumber,
+        isPausedOrFinal: true,
+      );
+      if (loc.isConfidentLock && loc.exactMatch != null) {
+        final em = loc.exactMatch!;
+        if (em.surah != _currentSpec.surahNumber || em.ayah != verse?.verseNumber) {
+          unawaited(_adoptDetectedAyah(em, epoch));
+          return;
+        }
+      } else if (loc.shouldShowCandidates) {
+        _detectCandidates = loc.candidates;
+        _safeNotify();
+      }
+    }
     final isStrayGarbage = _lastMeaningfulTokenCount > 0 &&
         _lastMeaningfulTokenCount < 6 &&
         !(place?.reachedEnd ?? false) &&
@@ -2650,11 +2694,9 @@ class ReciteController extends ChangeNotifier {
               dispLen,
             ) +
             1;
-        final heardPart = _lastHeardArabic.trim();
         _finishStopped(
-          calmHint: heardPart.isNotEmpty
-              ? 'توقّفت عند الكلمة ${formatNum(stoppedWord)} من ${formatNum(dispLen)} • سمعتُ: «$heardPart»'
-              : 'توقّفت عند الكلمة ${formatNum(stoppedWord)} من ${formatNum(dispLen)} — اضغط «ابدأ التسميع» لإكمال الآية.',
+          calmHint:
+              'توقّفت عند الكلمة ${formatNum(stoppedWord)} من ${formatNum(dispLen)} — اضغط الميكروفون لإكمال الآية.',
         );
         return;
       }

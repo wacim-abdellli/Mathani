@@ -496,7 +496,7 @@ class ReciteAyahStage extends StatelessWidget {
               ],
             ),
           ),
-          // Inline mistake comparison pills (expected ← heard)
+          // Inline mistake chips (100% canonical Uthmani Quran script)
           if (!primaryFlag.isWholeAyah && res.flags.isNotEmpty) ...[
             const SizedBox(height: 8),
             Wrap(
@@ -506,10 +506,15 @@ class ReciteAyahStage extends StatelessWidget {
                 for (final f in res.flags.take(6))
                   Builder(builder: (_) {
                     final fColor = TajweedColors.forFlag(p, f);
+                    final words = ctrl.displayWordsFor(verse);
+                    final quranWord = (f.displayWordIndex >= 0 &&
+                            f.displayWordIndex < words.length)
+                        ? words[f.displayWordIndex]
+                        : null;
                     final label = f.isMadd && f.measuredCount != null
                         ? '${f.maddClassLabelAr ?? f.labelAr} • ${formatNum(f.measuredCount!)} حركات'
-                        : (f.expectedArabic != null && f.heardArabic != null
-                            ? 'المتوقّع: ${f.expectedArabic} • المسموع: ${f.heardArabic}'
+                        : (quranWord != null
+                            ? '$quranWord • ${f.shortTagAr}'
                             : '${f.shortTagAr} • كلمة ${formatNum(f.displayWordIndex + 1)}');
                     return InkWell(
                       borderRadius: AtlasRadii.pillBorder,
@@ -524,7 +529,16 @@ class ReciteAyahStage extends StatelessWidget {
                         child: Text(
                           label,
                           textDirection: TextDirection.rtl,
-                          style: TextStyle(fontSize: 12.0, fontWeight: FontWeight.w800, color: fColor),
+                          style: TextStyle(
+                            fontFamily: quranWord != null && !(f.isMadd && f.measuredCount != null)
+                                ? ctrl.effectiveRiwaya.fontFamily
+                                : null,
+                            fontSize: quranWord != null && !(f.isMadd && f.measuredCount != null)
+                                ? 15.5
+                                : 12.0,
+                            fontWeight: FontWeight.w700,
+                            color: fColor,
+                          ),
                         ),
                       ),
                     );
@@ -551,22 +565,6 @@ class ReciteAyahStage extends StatelessWidget {
                   height: 1.55,
                   color: p.textPrimary,
                 ),
-              ),
-            ),
-          ] else if ((ctrl.showLiveMirror || ctrl.showRawPhonetics) && res.heardArabic.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-              decoration: BoxDecoration(
-                color: p.bgSurface.withValues(alpha: p.isDark ? 0.50 : 0.85),
-                borderRadius: AtlasRadii.smBorder,
-              ),
-              child: Text(
-                'ما سمعتُه منك: ${res.heardArabic}',
-                textDirection: TextDirection.rtl,
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12.8, height: 1.5, color: p.textPrimary),
               ),
             ),
           ],

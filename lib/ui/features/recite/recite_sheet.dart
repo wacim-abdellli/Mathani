@@ -303,6 +303,16 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                 ),
               ),
               const SizedBox(width: 4),
+              if (_ctrl.stage == ReciteStage.ready &&
+                  _ctrl.isHafs &&
+                  !_ctrl.isSelfReciteMode &&
+                  !_ctrl.isReciteAnywhereWaiting)
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'اقرأ من أي موضع (تعرّف تلقائي)',
+                  onPressed: () => unawaited(_ctrl.enterReciteAnywhereMode()),
+                  icon: Icon(Icons.travel_explore_rounded, color: p.brandAccent, size: 20),
+                ),
               if (_ctrl.stage == ReciteStage.ready)
                 IconButton(
                   visualDensity: VisualDensity.compact,
@@ -798,37 +808,33 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                   ],
                 ),
               ),
-            ] else if (_ctrl.isListening && _ctrl.lastHeardArabic.isNotEmpty) ...[
+            ] else if (_ctrl.isListening) ...[
               const SizedBox(height: 14),
               Container(
-                constraints: const BoxConstraints(maxWidth: 320),
-                padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                 decoration: BoxDecoration(
                   color: p.bgElevated,
-                  borderRadius: AtlasRadii.mdBorder,
-                  border: Border.all(color: p.brandAccent.withValues(alpha: 0.42)),
+                  borderRadius: AtlasRadii.pillBorder,
+                  border: Border.all(
+                    color: (_ctrl.isSpeaking ? TajweedColors.verifiedGreen(p) : p.brandAccent)
+                        .withValues(alpha: 0.45),
+                  ),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(
-                      Icons.graphic_eq_rounded,
-                      size: 16,
+                    _buildLiveWaveformBars(
                       color: _ctrl.isSpeaking ? TajweedColors.verifiedGreen(p) : p.brandAccent,
                     ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        _ctrl.lastHeardArabic,
-                        textDirection: TextDirection.rtl,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.6,
-                          fontWeight: FontWeight.w700,
-                          color: p.textPrimary,
-                          height: 1.45,
-                        ),
+                    const SizedBox(width: 9),
+                    Text(
+                      _ctrl.isSpeaking
+                          ? 'أستمع إلى تلاوتك الآن...'
+                          : 'الميكروفون جاهز — اقرأ أي آية',
+                      style: TextStyle(
+                        fontSize: 12.0,
+                        fontWeight: FontWeight.w700,
+                        color: p.textPrimary,
                       ),
                     ),
                   ],
@@ -1035,7 +1041,8 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
     final red = TajweedColors.mistakeRed(p);
     final hasNoteOnActive = _ctrl.activeVerse != null &&
         _ctrl.resultFor(_ctrl.activeVerse!.verseNumber)?.isActiveNote == true;
-    final hasLiveMirror = (_ctrl.showLiveMirror || _ctrl.showRawPhonetics) &&
+    final hasLiveMirror = kDebugMode &&
+        (_ctrl.showLiveMirror || _ctrl.showRawPhonetics) &&
         _ctrl.isListening &&
         (_ctrl.settledArabic.isNotEmpty || _ctrl.tailArabic.isNotEmpty);
 
@@ -1407,6 +1414,12 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
     final res = _ctrl.resultFor(verse.verseNumber);
     if (res == null || !res.isActiveNote) return const SizedBox.shrink();
     final primaryFlag = res.flags.first;
+    final words = _ctrl.displayWordsFor(verse);
+    final quranWord = (!primaryFlag.isWholeAyah &&
+            primaryFlag.displayWordIndex >= 0 &&
+            primaryFlag.displayWordIndex < words.length)
+        ? words[primaryFlag.displayWordIndex]
+        : null;
     final accent = TajweedColors.forFlag(p, primaryFlag);
     final green = TajweedColors.verifiedGreen(p);
     final hasWav = _ctrl.wavFor(verse.verseNumber) != null;
@@ -1439,13 +1452,38 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                 Icon(Icons.error_rounded, size: 18, color: accent),
                 const SizedBox(width: 7),
                 Expanded(
-                  child: Text(
-                    primaryFlag.expectedArabic != null && primaryFlag.heardArabic != null
-                        ? '${primaryFlag.labelAr} • ${primaryFlag.expectedArabic} ← ${primaryFlag.heardArabic}'
-                        : primaryFlag.labelAr,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: accent),
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          primaryFlag.labelAr,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: accent),
+                        ),
+                      ),
+                      if (quranWord != null) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: p.bgSurface.withValues(alpha: p.isDark ? 0.55 : 0.90),
+                            borderRadius: AtlasRadii.pillBorder,
+                            border: Border.all(color: accent.withValues(alpha: 0.42)),
+                          ),
+                          child: Text(
+                            quranWord,
+                            textDirection: TextDirection.rtl,
+                            style: TextStyle(
+                              fontFamily: _ctrl.effectiveRiwaya.fontFamily,
+                              fontSize: 16.5,
+                              height: 1.4,
+                              color: p.textPrimary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
                 Icon(Icons.chevron_left_rounded, size: 18, color: accent.withValues(alpha: 0.8)),
@@ -1874,15 +1912,16 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                     value: _ctrl.handsFreeOnMistake,
                     onChanged: _ctrl.setHandsFreeOnMistake,
                   ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('عرض النص الصوتي المسموع (تجريبي)',
-                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
-                    subtitle: const Text('إظهار التفريغ الصوتي الخام أثناء التلاوة',
-                        style: TextStyle(fontSize: 11)),
-                    value: _ctrl.showLiveMirror,
-                    onChanged: _ctrl.setShowLiveMirror,
-                  ),
+                  if (kDebugMode)
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('عرض النص الصوتي المسموع (تجريبي)',
+                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                      subtitle: const Text('إظهار التفريغ الصوتي الخام أثناء التلاوة',
+                          style: TextStyle(fontSize: 11)),
+                      value: _ctrl.showLiveMirror,
+                      onChanged: _ctrl.setShowLiveMirror,
+                    ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('دليل أحكام الآية',

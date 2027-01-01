@@ -394,9 +394,9 @@ class HomeScreen extends StatelessWidget {
               child: _hubCard(
                 icon: Icons.mic_rounded,
                 title: 'التسميع الذكي',
-                subtitle: 'اقرأ أي آية — تعرّف تلقائي بلا إنترنت',
+                subtitle: 'تسميع غيبًا مع تعرّف تلقائي',
                 colorKey: ThematicColorKey.deepGold,
-                onTap: () => _openReciteFor(context, lastSu, startInReciteAnywhere: true),
+                onTap: () => _openReciteFor(context, lastSu),
               ),
             ),
             const SizedBox(width: 10),
