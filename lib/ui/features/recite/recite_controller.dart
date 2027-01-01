@@ -176,6 +176,7 @@ class ReciteController extends ChangeNotifier {
   bool _suggestHintGlow = false;
   bool _showMidAyahRescue = false;
   bool _replayingOwnVoice = false;
+  bool _replayingWordClip = false;
   int? _replayingVerse;
   double _micLevel = 0.0;
   String? _snackNotice;
@@ -311,6 +312,7 @@ class ReciteController extends ChangeNotifier {
   bool get suggestHintGlow => _suggestHintGlow;
   bool get showMidAyahRescue => _showMidAyahRescue;
   bool get replayingOwnVoice => _replayingOwnVoice;
+  bool get isReplayingWordClip => _replayingWordClip;
   int? get replayingVerse => _replayingVerse;
   double get micLevel => micLevelNotifier.value;
 
@@ -1440,7 +1442,7 @@ class ReciteController extends ChangeNotifier {
     if (vm.playingVerse != null) {
       await vm.stopAudio();
     }
-    if (_replayingOwnVoice && _replayingVerse == verseNumber) {
+    if (_replayingOwnVoice && !_replayingWordClip && _replayingVerse == verseNumber) {
       await stopOwnVoiceReplay();
       return;
     }
@@ -1496,14 +1498,67 @@ class ReciteController extends ChangeNotifier {
     }
   }
 
+  /// Plays a pinpoint 1-second slice of the learner's own recording around one
+  /// flagged word using `timing_log_probs` 20 ms spans.
+  Future<void> playOwnWordClip(
+    int verseNumber, {
+    required int startMs,
+    required int endMs,
+  }) async {
+    cancelAutoRetry();
+    final fullWav = wavFor(verseNumber);
+    if (fullWav == null || fullWav.isEmpty) {
+      _showNotice('لا يوجد تسجيل متاح لهذه الكلمة.');
+      return;
+    }
+    final clip = sliceWavMs(fullWav, startMs: startMs, endMs: endMs);
+    if (clip == null) {
+      await playOwnVoice(verseNumber);
+      return;
+    }
+    if (_isListening) await stopAllListening();
+    if (vm.playingVerse != null) await vm.stopAudio();
+    if (_replayingOwnVoice && _replayingWordClip && _replayingVerse == verseNumber) {
+      await stopOwnVoiceReplay();
+      return;
+    }
+    await stopOwnVoiceReplay();
+    try {
+      _replayingOwnVoice = true;
+      _replayingWordClip = true;
+      _replayingVerse = verseNumber;
+      _safeNotify();
+      _replayCompleteSub = _replayPlayer.onPlayerComplete.listen((_) {
+        _replayingOwnVoice = false;
+        _replayingWordClip = false;
+        _replayingVerse = null;
+        _safeNotify();
+      });
+      _tempTakesDir ??= Directory('${(await getTemporaryDirectory()).path}/mathani_recite_takes');
+      if (!await _tempTakesDir!.exists()) {
+        await _tempTakesDir!.create(recursive: true);
+      }
+      final file = File('${_tempTakesDir!.path}/w_${verseNumber}_${startMs}_$endMs.wav');
+      await file.writeAsBytes(clip, flush: true);
+      await _replayPlayer.play(DeviceFileSource(file.path));
+    } catch (e) {
+      debugPrint('[TASMEE] word-clip replay error: $e');
+      _replayingOwnVoice = false;
+      _replayingWordClip = false;
+      _replayingVerse = null;
+      _showNotice('تعذّر تشغيل مقطع الكلمة على هذا الجهاز.');
+    }
+  }
+
   Future<void> stopOwnVoiceReplay() async {
     await _replayCompleteSub?.cancel();
     _replayCompleteSub = null;
     try {
       await _replayPlayer.stop();
     } catch (_) {}
-    if (_replayingOwnVoice || _replayingVerse != null) {
+    if (_replayingOwnVoice || _replayingWordClip || _replayingVerse != null) {
       _replayingOwnVoice = false;
+      _replayingWordClip = false;
       _replayingVerse = null;
       _safeNotify();
     }

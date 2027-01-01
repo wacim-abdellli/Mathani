@@ -1142,4 +1142,22 @@ void main() {
       expect(batcher.bufferedSamples, 0);
     });
   });
+
+  group('Phase D — Pinpoint WAV slicing', () {
+    test('sliceWavMs returns valid RIFF WAV of exact requested duration and null when < 150ms', () {
+      // 2 seconds at 16 kHz PCM16
+      final pcm = Int16List.fromList([for (var i = 0; i < 32000; i++) (i % 1000) - 500]);
+      final fullWav = encodePcm16ToWav(pcm);
+
+      final sliced = sliceWavMs(fullWav, startMs: 500, endMs: 1200);
+      expect(sliced, isNotNull);
+      expect(String.fromCharCodes(sliced!.sublist(0, 4)), 'RIFF');
+      expect(String.fromCharCodes(sliced.sublist(8, 12)), 'WAVE');
+      // 700 ms at 16 kHz = 11200 samples = 22400 bytes + 44 header
+      expect(sliced.length, 44 + 22400);
+
+      final tooShort = sliceWavMs(fullWav, startMs: 500, endMs: 600);
+      expect(tooShort, isNull);
+    });
+  });
 }

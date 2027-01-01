@@ -65,7 +65,7 @@ class _WordInspectorBody extends StatelessWidget {
         : null;
     final hasWav = ctrl.wavFor(verse.verseNumber) != null;
     final isPlayingOwn =
-        ctrl.replayingOwnVoice && ctrl.replayingVerse == verse.verseNumber;
+        ctrl.replayingOwnVoice && !ctrl.isReplayingWordClip && ctrl.replayingVerse == verse.verseNumber;
     final accent = flag != null ? TajweedColors.forFlag(p, flag!) : TajweedColors.mistakeRed(p);
     final green = TajweedColors.verifiedGreen(p);
 
@@ -168,6 +168,44 @@ class _WordInspectorBody extends StatelessWidget {
                         textAlign: TextAlign.center,
                         style: AtlasTypography.caption(p.textSecondary),
                       ),
+                    ],
+                    if (flag != null &&
+                        !flag!.isWholeAyah &&
+                        flag!.wordStartMs != null &&
+                        flag!.wordEndMs != null &&
+                        hasWav) ...[
+                      const SizedBox(height: 10),
+                      Builder(builder: (_) {
+                        final isThisWordPlaying =
+                            ctrl.replayingOwnVoice &&
+                                ctrl.isReplayingWordClip &&
+                                ctrl.replayingVerse == verse.verseNumber;
+                        return OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            foregroundColor: isThisWordPlaying ? accent : p.brandPrimary,
+                            side: BorderSide(
+                              color: (isThisWordPlaying ? accent : p.brandAccent)
+                                  .withValues(alpha: 0.55),
+                            ),
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                            shape: RoundedRectangleBorder(borderRadius: AtlasRadii.pillBorder),
+                          ),
+                          onPressed: () => ctrl.playOwnWordClip(
+                            verse.verseNumber,
+                            startMs: flag!.wordStartMs!,
+                            endMs: flag!.wordEndMs!,
+                          ),
+                          icon: Icon(
+                            isThisWordPlaying ? Icons.stop_rounded : Icons.graphic_eq_rounded,
+                            size: 16,
+                          ),
+                          label: Text(
+                            isThisWordPlaying ? 'إيقاف المقطع' : 'اسمع هذه الكلمة بصوتك',
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                          ),
+                        );
+                      }),
                     ],
                   ],
                 ),

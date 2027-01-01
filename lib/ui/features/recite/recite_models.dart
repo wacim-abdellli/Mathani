@@ -135,6 +135,8 @@ class AyahFlagInfo {
     this.maddRatio,
     this.aaredAtStop = false,
     this.ruleId,
+    this.wordStartMs,
+    this.wordEndMs,
   });
 
   final int phoneticWordIndex;
@@ -168,6 +170,32 @@ class AyahFlagInfo {
 
   /// Optional dataset rule id (Madd / Qalqalah only) for classical book citations.
   final String? ruleId;
+
+  /// Optional padded 20 ms-derived word window in ms for pinpoint 1-second replay.
+  final int? wordStartMs;
+  final int? wordEndMs;
+
+  AyahFlagInfo copyWithWordWindow({int? wordStartMs, int? wordEndMs}) => AyahFlagInfo(
+        phoneticWordIndex: phoneticWordIndex,
+        displayWordIndex: displayWordIndex,
+        siteClass: siteClass,
+        labelAr: labelAr,
+        expectedArabic: expectedArabic,
+        heardArabic: heardArabic,
+        detailArabic: detailArabic,
+        isWordLevel: isWordLevel,
+        isWholeAyah: isWholeAyah,
+        isMadd: isMadd,
+        isExperimental: isExperimental,
+        maddClass: maddClass,
+        measuredCount: measuredCount,
+        allowedCounts: allowedCounts,
+        maddRatio: maddRatio,
+        aaredAtStop: aaredAtStop,
+        ruleId: ruleId,
+        wordStartMs: wordStartMs ?? this.wordStartMs,
+        wordEndMs: wordEndMs ?? this.wordEndMs,
+      );
 
   /// Coarse Tajweed category for color coding & end-of-session scorecard.
   String get tajweedCategory => switch (siteClass) {
@@ -587,8 +615,89 @@ List<AyahFlagInfo> buildCalibratedAyahFlags({
     }
   }
 
+  // Compute padded `(startMs, endMs)` word windows from 20 ms `timing_log_probs` spans.
+  final wordMsWindow = <int, (int startMs, int endMs)>{};
+  if (eval.spans.isNotEmpty) {
+    final frameBounds = <int, (int first, int lastExcl)>{};
+    for (final sp in eval.spans) {
+      if (sp.unitIndex < 0 || sp.unitIndex >= eval.pathWord.length) continue;
+      final wIdx = eval.pathWord[sp.unitIndex];
+      final prev = frameBounds[wIdx];
+      if (prev == null) {
+        frameBounds[wIdx] = (sp.startFrame, sp.endFrameExclusive);
+      } else {
+        frameBounds[wIdx] = (
+          sp.startFrame < prev.$1 ? sp.startFrame : prev.$1,
+          sp.endFrameExclusive > prev.$2 ? sp.endFrameExclusive : prev.$2,
+        );
+      }
+    }
+    for (final e in frameBounds.entries) {
+      final rawStart = e.value.$1 * 20;
+      final rawEnd = e.value.$2 * 20;
+      if (rawEnd > rawStart) {
+        final sMs = (rawStart - 180).clamp(0, 120000);
+        final eMs = rawEnd + 180;
+        wordMsWindow[e.key] = (sMs, eMs);
+      }
+    }
+  }
+
   final sortedKeys = flagsByDisplayWord.keys.toList()..sort();
-  return [for (final k in sortedKeys) flagsByDisplayWord[k]!.info];
+  return [
+    for (final k in sortedKeys)
+      () {
+        final f = flagsByDisplayWord[k]!.info;
+        if (f.isWholeAyah) return f;
+        final win = wordMsWindow[f.phoneticWordIndex];
+        return win == null ? f : f.copyWithWordWindow(wordStartMs: win.$1, wordEndMs: win.$2);
+      }(),
+  ];
+}
+
+/// Safely slices a `[startMs .. endMs]` PCM16 segment out of a 44-byte RIFF
+/// WAV buffer and returns a fresh valid WAV clip (`null` if `< 150 ms`).
+Uint8List? sliceWavMs(
+  Uint8List wavBytes, {
+  required int startMs,
+  required int endMs,
+  int sampleRate = 16000,
+}) {
+  const headerSize = 44;
+  if (wavBytes.length <= headerSize || endMs <= startMs) return null;
+  final pcmBytes = wavBytes.length - headerSize;
+  final totalSamples = pcmBytes ~/ 2;
+  if (totalSamples <= 0) return null;
+
+  final sSample = ((startMs * sampleRate) ~/ 1000).clamp(0, totalSamples);
+  final eSample = ((endMs * sampleRate) ~/ 1000).clamp(sSample, totalSamples);
+  final count = eSample - sSample;
+  if (count < (sampleRate * 150) ~/ 1000) return null; // < 150 ms
+
+  final dataLen = count * 2;
+  final out = Uint8List(headerSize + dataLen);
+  final bd = ByteData.sublistView(out);
+  // RIFF header (PCM16 mono)
+  out.setRange(0, 4, 'RIFF'.codeUnits);
+  bd.setUint32(4, 36 + dataLen, Endian.little);
+  out.setRange(8, 12, 'WAVE'.codeUnits);
+  out.setRange(12, 16, 'fmt '.codeUnits);
+  bd.setUint32(16, 16, Endian.little);
+  bd.setUint16(20, 1, Endian.little);
+  bd.setUint16(22, 1, Endian.little);
+  bd.setUint32(24, sampleRate, Endian.little);
+  bd.setUint32(28, sampleRate * 2, Endian.little);
+  bd.setUint16(32, 2, Endian.little);
+  bd.setUint16(34, 16, Endian.little);
+  out.setRange(36, 40, 'data'.codeUnits);
+  bd.setUint32(40, dataLen, Endian.little);
+  out.setRange(
+    headerSize,
+    headerSize + dataLen,
+    wavBytes,
+    headerSize + sSample * 2,
+  );
+  return out;
 }
 
 // ---- Educational Tajweed rule guide (read directly from on-device `model.reference.words()`) ----
