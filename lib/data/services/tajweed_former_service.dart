@@ -1312,6 +1312,104 @@ class PcmTakeBuffer {
 /// Tasmee'a so poor microphone placement or background noise is clearly flagged.
 enum AudioHealthStatus { good, tooFar, noisy, clipping }
 
+/// Stateful 1st-order DC/rumble high-pass filter (`alpha = 0.9695`, `fc ≈ 80 Hz`
+/// at `16 kHz`). Strips DC bias and 50/60 Hz AC/fan hum while keeping Arabic
+/// speech formants flat (`> 95%` passband gain at `500 Hz`).
+class PcmHighPassFilter {
+  PcmHighPassFilter({this.alpha = 0.9695});
+
+  final double alpha;
+  double _prevX = 0.0;
+  double _prevY = 0.0;
+
+  Int16List process(Int16List input) {
+    if (input.isEmpty) return input;
+    final out = Int16List(input.length);
+    var px = _prevX;
+    var py = _prevY;
+    final a = alpha;
+    for (var i = 0; i < input.length; i++) {
+      final x = input[i].toDouble();
+      final y = a * (py + x - px);
+      px = x;
+      py = y;
+      out[i] = y.round().clamp(-32768, 32767);
+    }
+    _prevX = px;
+    _prevY = py;
+    return out;
+  }
+
+  void reset() {
+    _prevX = 0.0;
+    _prevY = 0.0;
+  }
+}
+
+/// Accumulates small PCM16 mic chunks into fixed `160 ms` (`2560`-sample)
+/// batches to halve Pigeon platform-channel IPC overhead during streaming.
+class PcmChunkBatcher {
+  PcmChunkBatcher({this.targetSamples = 2560});
+
+  final int targetSamples;
+  final List<Int16List> _pending = [];
+  int _buffered = 0;
+
+  int get bufferedSamples => _buffered;
+
+  /// Adds [samples] and returns zero or more full [targetSamples] batches.
+  List<Int16List> add(Int16List samples) {
+    if (samples.isEmpty) return const [];
+    _pending.add(samples);
+    _buffered += samples.length;
+    if (_buffered < targetSamples) return const [];
+
+    final merged = Int16List(_buffered);
+    var pos = 0;
+    for (final c in _pending) {
+      merged.setRange(pos, pos + c.length, c);
+      pos += c.length;
+    }
+    _pending.clear();
+
+    final out = <Int16List>[];
+    var offset = 0;
+    while (_buffered - offset >= targetSamples) {
+      final batch = Int16List(targetSamples);
+      batch.setRange(0, targetSamples, merged, offset);
+      out.add(batch);
+      offset += targetSamples;
+    }
+    final rem = _buffered - offset;
+    if (rem > 0) {
+      final tail = Int16List(rem);
+      tail.setRange(0, rem, merged, offset);
+      _pending.add(tail);
+    }
+    _buffered = rem;
+    return out;
+  }
+
+  /// Emits any remaining samples (< [targetSamples]) and clears the buffer.
+  Int16List flush() {
+    if (_buffered == 0) return Int16List(0);
+    final out = Int16List(_buffered);
+    var pos = 0;
+    for (final c in _pending) {
+      out.setRange(pos, pos + c.length, c);
+      pos += c.length;
+    }
+    _pending.clear();
+    _buffered = 0;
+    return out;
+  }
+
+  void reset() {
+    _pending.clear();
+    _buffered = 0;
+  }
+}
+
 /// Pure-Dart audio environment monitor tracking ambient noise floor, speech
 /// volume (too far vs clear), clipping spikes, and `<foreign>` token ratio with
 /// hysteresis so warnings never flicker.

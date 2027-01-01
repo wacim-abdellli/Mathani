@@ -1101,4 +1101,45 @@ void main() {
       ctrl.dispose();
     });
   });
+
+  group('Phase B — High-pass filter & PCM chunk batcher', () {
+    test('PcmHighPassFilter attenuates pure DC offset by >90% while preserving 500 Hz speech', () {
+      final hp = PcmHighPassFilter();
+      // 3200 samples = 200 ms at 16 kHz of constant +5000 DC offset
+      final dc = Int16List.fromList(List<int>.filled(3200, 5000));
+      final dcOut = hp.process(dc);
+      final tailDc = dcOut.sublist(dcOut.length - 400);
+      final maxTailDc = tailDc.fold<int>(0, (m, v) => math.max(m, v.abs()));
+      expect(maxTailDc, lessThan(500), reason: 'DC offset must drop > 90% within 200 ms');
+
+      hp.reset();
+      // 500 Hz sine wave at amplitude 10000 over 3200 samples
+      final sine = Int16List(3200);
+      for (var i = 0; i < sine.length; i++) {
+        sine[i] = (10000.0 * math.sin(2.0 * math.pi * 500.0 * i / 16000.0)).round();
+      }
+      final sineOut = hp.process(sine);
+      var maxAmp = 0;
+      for (var i = 800; i < sineOut.length; i++) {
+        if (sineOut[i].abs() > maxAmp) maxAmp = sineOut[i].abs();
+      }
+      expect(maxAmp, greaterThan(9500), reason: '500 Hz speech must stay > 95% amplitude');
+    });
+
+    test('PcmChunkBatcher emits exact 2560-sample batches and flushes remainder', () {
+      final batcher = PcmChunkBatcher(targetSamples: 2560);
+      expect(batcher.add(Int16List(1280)), isEmpty);
+      expect(batcher.bufferedSamples, 1280);
+
+      final emitted = batcher.add(Int16List(1280));
+      expect(emitted.length, 1);
+      expect(emitted.first.length, 2560);
+      expect(batcher.bufferedSamples, 0);
+
+      expect(batcher.add(Int16List(1000)), isEmpty);
+      final flushed = batcher.flush();
+      expect(flushed.length, 1000);
+      expect(batcher.bufferedSamples, 0);
+    });
+  });
 }

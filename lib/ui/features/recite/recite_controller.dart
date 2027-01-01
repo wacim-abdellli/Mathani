@@ -82,6 +82,8 @@ class ReciteController extends ChangeNotifier {
   final ContinuousPcmMic _mic = ContinuousPcmMic();
   final PcmTakeBuffer _takeBuf = PcmTakeBuffer(maxSeconds: 120);
   final PreRollSpeechGate _speechGate = PreRollSpeechGate();
+  final PcmHighPassFilter _hpFilter = PcmHighPassFilter();
+  final PcmChunkBatcher _pushBatcher = PcmChunkBatcher();
   final AudioEnvironmentMonitor _audioMonitor = AudioEnvironmentMonitor();
   final List<double> _waveformBars = List<double>.filled(12, 0.08, growable: true);
   final ValueNotifier<double> micLevelNotifier = ValueNotifier<double>(0.0);
@@ -1699,6 +1701,8 @@ class ReciteController extends ChangeNotifier {
     HapticFeedback.mediumImpact();
     _handoffQueue.clear();
     _takeBuf.clear();
+    _hpFilter.reset();
+    _pushBatcher.reset();
     _audioMonitor.reset();
     for (var i = 0; i < _waveformBars.length; i++) {
       _waveformBars[i] = 0.08;
@@ -1781,8 +1785,9 @@ class ReciteController extends ChangeNotifier {
     }
   }
 
-  void _onMicSamples(Int16List samples) {
+  void _onMicSamples(Int16List rawSamples) {
     if (!_isListening || _isUsingSampleClip) return;
+    final samples = _hpFilter.process(rawSamples);
     final prevHealth = _audioMonitor.status;
     final lvl = ContinuousPcmMic.computeNormalizedLevel(samples);
     if (!_isEvaluating) {
@@ -1818,7 +1823,9 @@ class ReciteController extends ChangeNotifier {
     for (final chunk in readyChunks) {
       _takeBuf.add(chunk);
       if (s != null) {
-        unawaited(s.pushInt16(chunk).catchError((Object _) {}));
+        for (final batch in _pushBatcher.add(chunk)) {
+          unawaited(s.pushInt16(batch).catchError((Object _) {}));
+        }
       }
     }
   }
@@ -1830,6 +1837,8 @@ class ReciteController extends ChangeNotifier {
     final epoch = ++_takeEpoch;
     _endpointTimer?.cancel();
     _endpointTimer = null;
+    _hpFilter.reset();
+    _pushBatcher.reset();
     if (seedSamples != null && seedSamples.isNotEmpty) {
       _speechGate.openImmediately();
     } else {
@@ -2743,6 +2752,10 @@ class ReciteController extends ChangeNotifier {
         heads = sliced?.heads;
         reportSession = sliced?.session;
       } else if (activeSession != null) {
+        final tail = _pushBatcher.flush();
+        if (tail.isNotEmpty) {
+          await activeSession.pushInt16(tail).catchError((Object _) {});
+        }
         heads = await _tf.finishSession(activeSession);
       }
       finishSw.stop();
@@ -3293,6 +3306,8 @@ class ReciteController extends ChangeNotifier {
     await _tf.cancelActiveSession();
     _handoffQueue.clear();
     _takeBuf.clear();
+    _hpFilter.reset();
+    _pushBatcher.reset();
     _isListening = false;
     _isUsingSampleClip = false;
     _isSpeaking = false;
