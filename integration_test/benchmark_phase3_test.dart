@@ -68,7 +68,7 @@ void main() {
           clip,
           options: TajweedSessionOptions(
             context: ctx,
-            heads: TajweedFormerService.engineHeads,
+            heads: TajweedFormerService.benchmarkHeads,
             backend: TajweedSessionBackend.cpu,
             pace: TajweedPace.fast,
           ),
@@ -101,7 +101,7 @@ void main() {
               )
             : null;
         final headMap = <String, EngineHeadMatrix>{
-          for (final name in TajweedFormerService.engineHeads)
+          for (final name in TajweedFormerService.benchmarkHeads)
             if (heads[name] != null)
               name: EngineHeadMatrix(
                 frames: heads[name]!.frames,
