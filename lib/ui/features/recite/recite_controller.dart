@@ -15,6 +15,7 @@ import '../../../data/services/mutashabihat_service.dart';
 import '../../../data/services/tajweed_former_service.dart';
 import '../../../domain/models/quran_models.dart';
 import '../../../domain/use_cases/fsrs_and_recall.dart';
+import '../../../domain/use_cases/quran_ayah_locator.dart';
 import '../../../domain/use_cases/quran_word_aligner.dart';
 import '../../../domain/use_cases/tajweed_phoneme_formatter.dart';
 import '../../core/widgets/quran_motif_icon.dart';
@@ -42,10 +43,15 @@ class ReciteController extends ChangeNotifier {
     int? initialBranchIndex,
     SurahTreeSpec? specOverride,
     List<CanonicalVerse>? versesOverride,
+    this.startInReciteAnywhere = false,
   })  : _currentSpec = specOverride ?? vm.activeSurah,
         _allVerses = versesOverride ?? vm.verses {
     final branches = _currentSpec.branches;
-    if (initialBranchIndex != null &&
+    if (startInReciteAnywhere) {
+      _scopeKind = ReciteScopeKind.fullSurah;
+      _selectedBranchIdx = null;
+      _reciteAnywhereWaiting = true;
+    } else if (initialBranchIndex != null &&
         initialBranchIndex >= 0 &&
         initialBranchIndex < branches.length) {
       _scopeKind = ReciteScopeKind.branch;
@@ -63,7 +69,12 @@ class ReciteController extends ChangeNotifier {
         : ReciteCanvasStyle.mushafFlow;
     _mushafFontScale = vm.reciteFontScale.clamp(0.85, 1.35);
     _longAyahCheckpoints = vm.reciteLongAyahCheckpoints;
+    _autoDetectAyah = vm.reciteAutoDetectAyah;
+    _hapticOnMistake = vm.reciteHapticOnMistake;
   }
+
+  final bool startInReciteAnywhere;
+  static QuranAyahLocator? _sharedLocator;
 
   final AppViewModel vm;
   final TajweedFormerService _tf = TajweedFormerService.instance;
@@ -75,6 +86,8 @@ class ReciteController extends ChangeNotifier {
   final ValueNotifier<double> micLevelNotifier = ValueNotifier<double>(0.0);
   final ValueNotifier<List<double>> waveformNotifier =
       ValueNotifier<List<double>>(List<double>.filled(12, 0.08));
+  final ValueNotifier<Duration> sessionElapsedNotifier =
+      ValueNotifier<Duration>(Duration.zero);
   final AudioPlayer _replayPlayer = AudioPlayer();
   final List<Int16List> _handoffQueue = [];
 
@@ -97,6 +110,9 @@ class ReciteController extends ChangeNotifier {
   Timer? _autoPauseTimer;
   Timer? _autoRetryTimer;
   Timer? _endpointTimer;
+  Timer? _elapsedUiTimer;
+  DateTime? _sessionStartedAt;
+  Duration _accumulatedElapsed = Duration.zero;
 
   // ---- Publicly readable state ----
   SurahTreeSpec _currentSpec;
@@ -131,6 +147,11 @@ class ReciteController extends ChangeNotifier {
   bool _showRawPhonetics = false;
   bool _showDiagnostics = false;
   bool _longAyahCheckpoints = true;
+  bool _autoDetectAyah = true;
+  bool _hapticOnMistake = true;
+  bool _reciteAnywhereWaiting = false;
+  bool _autoDetectBusy = false;
+  List<AyahLocateCandidate> _detectCandidates = const [];
   ReciteCanvasStyle _canvasStyle = ReciteCanvasStyle.mushafFlow;
   double _mushafFontScale = 1.0;
   bool _isHoldingPeek = false;
@@ -245,6 +266,11 @@ class ReciteController extends ChangeNotifier {
   bool get showRawPhonetics => _showRawPhonetics;
   bool get showDiagnostics => _showDiagnostics;
   bool get longAyahCheckpoints => _longAyahCheckpoints;
+  bool get autoDetectAyah => _autoDetectAyah;
+  bool get hapticOnMistake => _hapticOnMistake;
+  bool get isReciteAnywhereWaiting => _reciteAnywhereWaiting;
+  List<AyahLocateCandidate> get detectCandidates => _detectCandidates;
+  Duration get sessionElapsed => sessionElapsedNotifier.value;
   ReciteCanvasStyle get canvasStyle => _canvasStyle;
   double get mushafFontScale => _mushafFontScale;
   bool get isHoldingPeek => _isHoldingPeek;
@@ -556,12 +582,18 @@ class ReciteController extends ChangeNotifier {
         _safeNotify();
       });
       await _rebuildPlaceFollower();
-      _restoreResumePoint();
+      if (!startInReciteAnywhere) {
+        _restoreResumePoint();
+      }
       unawaited(_tf.warmUpEngineWorker());
+      unawaited(_warmLocator());
       unawaited(MutashabihatService.instance.ensureLoaded());
       unawaited(_loadTajweedGuideForActive());
       _stage = ReciteStage.ready;
       _safeNotify();
+      if (startInReciteAnywhere) {
+        unawaited(startListening());
+      }
       if (_showDiagnostics) {
         unawaited(refreshDiagnostics());
       }
@@ -671,6 +703,165 @@ class ReciteController extends ChangeNotifier {
     _showTajweedGuide = enabled;
     if (enabled) unawaited(_loadTajweedGuideForActive());
     _safeNotify();
+  }
+
+  Future<void> _warmLocator() async {
+    if (_sharedLocator != null || !isHafs) return;
+    try {
+      final allHafs = await vm.loadAllHafsVersesReadOnly();
+      if (allHafs.isNotEmpty && _sharedLocator == null) {
+        _sharedLocator = QuranAyahLocator.fromVerses(allHafs);
+      }
+    } catch (e) {
+      debugPrint('[TASMEE] locator warm-up skipped: $e');
+    }
+  }
+
+  void setAutoDetectAyah(bool enabled) {
+    if (_autoDetectAyah == enabled) return;
+    _autoDetectAyah = enabled;
+    if (!enabled) _detectCandidates = const [];
+    vm.saveRecitePreferences(autoDetectAyah: enabled);
+    _safeNotify();
+  }
+
+  void setHapticOnMistake(bool enabled) {
+    if (_hapticOnMistake == enabled) return;
+    _hapticOnMistake = enabled;
+    vm.saveRecitePreferences(hapticOnMistake: enabled);
+    _safeNotify();
+  }
+
+  /// Enters Tarteel-style «اقرأ من أي موضع» waiting mode and starts listening.
+  Future<void> enterReciteAnywhereMode() async {
+    if (!isHafs || _selfReciteMode) return;
+    await stopAllListening();
+    _scopeKind = ReciteScopeKind.fullSurah;
+    _selectedBranchIdx = null;
+    _resetStateFields();
+    _reciteAnywhereWaiting = true;
+    _detectCandidates = const [];
+    _safeNotify();
+    unawaited(_warmLocator());
+    await startListening();
+  }
+
+  /// Handles user tapping one of the disambiguation chips (e.g. `55:13` vs `55:16`).
+  Future<void> selectDetectedCandidate(AyahLocateCandidate cand) async {
+    await _adoptDetectedAyah(cand, _takeEpoch);
+  }
+
+  Future<void> _adoptDetectedAyah(AyahLocateCandidate match, int epoch) async {
+    if (_autoDetectBusy || _disposed) return;
+    _autoDetectBusy = true;
+    try {
+      final switchedSurah = match.surah != _currentSpec.surahNumber;
+      if (switchedSurah) {
+        final results = await Future.wait([
+          vm.loadCanonicalSurahForRiwayaReadOnly(match.surah, QuranRiwaya.hafs),
+          vm.loadSurahTreeReadOnly(match.surah),
+        ]);
+        final loadedVerses = results[0] as List<CanonicalVerse>;
+        final loadedSpec = results[1] as SurahTreeSpec?;
+        if (_disposed || loadedVerses.isEmpty) return;
+
+        final catMatch = vm.surahCatalog.where((s) => s.surahNumber == match.surah);
+        final fallbackEntry = catMatch.isNotEmpty ? catMatch.first : null;
+        final fallbackSpec = SurahTreeSpec(
+          surahNumber: match.surah,
+          nameAr: fallbackEntry?.nameAr ?? 'سورة ${formatNum(match.surah)}',
+          subtitleAr: '',
+          centralThemeAr: fallbackEntry?.nameAr ?? '',
+          hafsCount: fallbackEntry?.hafsCount ?? loadedVerses.length,
+          warshCount: fallbackEntry?.warshCount ?? loadedVerses.length,
+          branches: [
+            TreeBranch(
+              branchId: 's${match.surah}_all',
+              titleAr: fallbackEntry?.nameAr ?? '',
+              hintAr: '',
+              colorKey: ThematicColorKey.deepGold,
+              headerCue: AyahCueKind.emphasisCheck,
+              hafsRange: (1, loadedVerses.length),
+              warshRange: (1, loadedVerses.length),
+              blocks: const [],
+            ),
+          ],
+        );
+        _displayWordsCache.clear();
+        _tajweedGuideCache.clear();
+        _currentSpec = loadedSpec ?? fallbackSpec;
+        _allVerses = loadedVerses;
+        _customStartVerse = loadedVerses.first.verseNumber;
+        _customEndVerse = loadedVerses.last.verseNumber;
+      }
+
+      _scopeKind = ReciteScopeKind.fullSurah;
+      _selectedBranchIdx = null;
+      _reciteAnywhereWaiting = false;
+      _detectCandidates = const [];
+      _availableResumeVerse = null;
+      _clearActiveAyahSpanProgress();
+      final idx = activeVerses.indexWhere((v) => v.verseNumber == match.ayah);
+      _activeIdx = idx >= 0 ? idx : (match.ayah - 1).clamp(0, math.max(0, activeVerses.length - 1));
+      await _rebuildPlaceFollower();
+      if (_disposed) return;
+
+      // Immediately re-track the active take's tokens so words unveil live with ZERO mic interruption!
+      if (_lastTokens.isNotEmpty && _placeFollower != null && activeVerse != null) {
+        final place = _placeFollower!.trackTokens(
+          activeAyahIdx: _activeIdx,
+          tokens: _lastTokens,
+          allowTaawudh: true,
+          startWordIdx: 0,
+        );
+        _lastPlace = place;
+        final dispLen = displayWordsFor(activeVerse!).length;
+        final phCount = _placeFollower!
+            .ayahs[_activeIdx.clamp(0, _placeFollower!.ayahs.length - 1)]
+            .wordCount;
+        _liveCursorDisplayIdx = TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
+          place.currentWordIdx,
+          phCount,
+          dispLen,
+        );
+        _liveSettledRevealCount = place.settledFollowedWordCount == 0
+            ? 0
+            : TajweedPhonemeFormatter.mapPhoneticWordToDisplay(
+                  place.settledFollowedWordCount - 1,
+                  phCount,
+                  dispLen,
+                ) +
+                1;
+      }
+      _calmHintAr = 'تم التعرّف تلقائيًا: ${_currentSpec.nameAr} • الآية ${formatNum(match.ayah)}';
+      if (_showTajweedGuide) unawaited(_loadTajweedGuideForActive());
+      HapticFeedback.selectionClick();
+      _saveResumePoint();
+      _safeNotify();
+    } finally {
+      _autoDetectBusy = false;
+    }
+  }
+
+  void _startElapsedTimer() {
+    if (_sessionStartedAt != null) return;
+    _sessionStartedAt = DateTime.now();
+    _elapsedUiTimer?.cancel();
+    _elapsedUiTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_disposed || _sessionStartedAt == null) return;
+      sessionElapsedNotifier.value =
+          _accumulatedElapsed + DateTime.now().difference(_sessionStartedAt!);
+    });
+  }
+
+  void _pauseElapsedTimer() {
+    if (_sessionStartedAt != null) {
+      _accumulatedElapsed += DateTime.now().difference(_sessionStartedAt!);
+      _sessionStartedAt = null;
+      sessionElapsedNotifier.value = _accumulatedElapsed;
+    }
+    _elapsedUiTimer?.cancel();
+    _elapsedUiTimer = null;
   }
 
   void setLongAyahCheckpoints(bool enabled) {
@@ -1007,6 +1198,11 @@ class ReciteController extends ChangeNotifier {
     _liveSettledRevealCount = 0;
     _liveCursorDisplayIdx = 0;
     _clearActiveAyahSpanProgress();
+    _reciteAnywhereWaiting = false;
+    _detectCandidates = const [];
+    _accumulatedElapsed = Duration.zero;
+    _sessionStartedAt = null;
+    sessionElapsedNotifier.value = Duration.zero;
     _lastPlace = null;
     _pausedOnNote = false;
     _isPaused = false;
@@ -1365,6 +1561,7 @@ class ReciteController extends ChangeNotifier {
     _lastPlace = null;
     _isFirstAyahOfTake = true;
     _resetStuckTimer();
+    _startElapsedTimer();
     _safeNotify();
 
     try {
@@ -1588,6 +1785,27 @@ class ReciteController extends ChangeNotifier {
     var nextOpening = _isOpening;
     PlaceTrackResult? place;
 
+    // Offline 6,236-ayah Auto-Detection («اقرأ من أي موضع» or unmatched start).
+    if (isHafs &&
+        !_selfReciteMode &&
+        !_isUsingSampleClip &&
+        !_autoDetectBusy &&
+        _sharedLocator != null &&
+        _reciteAnywhereWaiting) {
+      final loc = _sharedLocator!.locate(decoded.tokens);
+      if (loc.isConfidentLock && loc.exactMatch != null) {
+        unawaited(_adoptDetectedAyah(loc.exactMatch!, epoch));
+      } else if (loc.needsDisambiguation) {
+        _detectCandidates = loc.candidates;
+        nextCalmHint = 'اختر السورة والآية المقصودة أدناه أو واصل التلاوة';
+      }
+      _isSpeaking = chunk.speech;
+      _backendName = chunk.backend.name;
+      _calmHintAr = nextCalmHint;
+      _safeNotify();
+      return;
+    }
+
     if (verse != null && _placeFollower != null) {
       var dispWords = displayWordsFor(verse);
       var phCount = _placeFollower!
@@ -1769,6 +1987,31 @@ class ReciteController extends ChangeNotifier {
     _safeNotify();
 
     if (_isUsingSampleClip || place == null) return;
+
+    // Cross-Surah auto-detect when user opens a Surah and recites a different ayah/Surah.
+    if (isHafs &&
+        !_selfReciteMode &&
+        !_autoDetectBusy &&
+        _autoDetectAyah &&
+        _resultsByVerse.isEmpty &&
+        _sharedLocator != null &&
+        (place.isUnmatchedSpeech || place.followedWordCount == 0) &&
+        meaningfulCount >= 10) {
+      final loc = _sharedLocator!.locate(
+        decoded.tokens,
+        preferredSurah: _currentSpec.surahNumber,
+      );
+      if (loc.isConfidentLock && loc.exactMatch != null) {
+        final em = loc.exactMatch!;
+        if (em.surah != _currentSpec.surahNumber || em.ayah != activeVerse?.verseNumber) {
+          unawaited(_adoptDetectedAyah(em, epoch));
+          return;
+        }
+      } else if (loc.needsDisambiguation) {
+        _detectCandidates = loc.candidates;
+        _safeNotify();
+      }
+    }
 
     // 1. Calm jump detection (only when multi-word jump confirmed).
     if (place.status == PlaceStatus.jumpedAhead && place.nextAyahIdx != null) {
@@ -2013,7 +2256,7 @@ class ReciteController extends ChangeNotifier {
       _cacheWav(verse.verseNumber, wavBytes);
     }
 
-    HapticFeedback.heavyImpact();
+    if (_hapticOnMistake) HapticFeedback.heavyImpact();
     final heardSnippet = _lastHeardArabic.trim();
     String? jumpedUthmaniSnippet;
     final jumpedMatches = activeVerses.where((v) => v.verseNumber == jumpedVerseNum);
@@ -2466,7 +2709,7 @@ class ReciteController extends ChangeNotifier {
         _liveSettledRevealCount = _passedPrefixDisplayCount;
         _liveCursorDisplayIdx = ayahResumeDisplayWord;
         _pausedOnNote = true;
-        HapticFeedback.heavyImpact();
+        if (_hapticOnMistake) HapticFeedback.heavyImpact();
         _saveResumePoint();
         if (_handsFreeOnMistake && keepMicHot && _mic.isRunning && !_isUsingSampleClip) {
           _handoffQueue.clear();
@@ -2774,6 +3017,7 @@ class ReciteController extends ChangeNotifier {
   }
 
   void _cancelTimers() {
+    _pauseElapsedTimer();
     _cancelStuckTimer();
     _endpointTimer?.cancel();
     _endpointTimer = null;
@@ -2893,6 +3137,7 @@ class ReciteController extends ChangeNotifier {
     unawaited(_tf.cancelActiveSession());
     micLevelNotifier.dispose();
     waveformNotifier.dispose();
+    sessionElapsedNotifier.dispose();
     _wavCache.clear();
     _cleanupTempWavFiles();
     super.dispose();

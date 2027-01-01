@@ -144,6 +144,9 @@ class AppViewModel extends ChangeNotifier {
   String reciteCanvasStyleName = 'mushafFlow';
   double reciteFontScale = 1.0;
   bool reciteLongAyahCheckpoints = true;
+  bool reciteAutoDetectAyah = true;
+  bool reciteHapticOnMistake = true;
+  List<CanonicalVerse>? _cachedAllHafsVerses;
   DailyPlanConfig dailyPlanConfig = const DailyPlanConfig();
   DailyActivityLog dailyActivityLog = const DailyActivityLog();
   bool reviewRemindersEnabled = false;
@@ -391,6 +394,12 @@ class AppViewModel extends ChangeNotifier {
       }
       if (savedSettings.containsKey('recite_long_ayah_checkpoints')) {
         reciteLongAyahCheckpoints = savedSettings['recite_long_ayah_checkpoints'] == 'true';
+      }
+      if (savedSettings.containsKey('recite_auto_detect_ayah')) {
+        reciteAutoDetectAyah = savedSettings['recite_auto_detect_ayah'] == 'true';
+      }
+      if (savedSettings.containsKey('recite_haptic_on_mistake')) {
+        reciteHapticOnMistake = savedSettings['recite_haptic_on_mistake'] == 'true';
       }
       reciteMistakeBank.clear();
       final rawBank = savedSettings['recite_mistake_bank_v1'];
@@ -678,6 +687,15 @@ class AppViewModel extends ChangeNotifier {
     final cached = treeForSurah(surahNumber);
     if (cached != null) return cached;
     return _treePackService?.loadSurahTree(surahNumber);
+  }
+
+  /// Cached read-only load of all 6,236 Hafs verses for offline `QuranAyahLocator`.
+  Future<List<CanonicalVerse>> loadAllHafsVersesReadOnly() async {
+    final cached = _cachedAllHafsVerses;
+    if (cached != null && cached.isNotEmpty) return cached;
+    final loaded = await _canonicalService.loadAllEditionVerses(kHafsEditionId);
+    if (loaded.isNotEmpty) _cachedAllHafsVerses = loaded;
+    return loaded;
   }
 
   List<SurahCatalogEntry> get filteredCatalogSurahs {
@@ -2013,6 +2031,8 @@ class AppViewModel extends ChangeNotifier {
     String? canvasStyleName,
     double? fontScale,
     bool? longAyahCheckpoints,
+    bool? autoDetectAyah,
+    bool? hapticOnMistake,
   }) {
     if (canvasStyleName != null) {
       reciteCanvasStyleName = canvasStyleName;
@@ -2025,6 +2045,14 @@ class AppViewModel extends ChangeNotifier {
     if (longAyahCheckpoints != null) {
       reciteLongAyahCheckpoints = longAyahCheckpoints;
       _persistSetting('recite_long_ayah_checkpoints', longAyahCheckpoints.toString());
+    }
+    if (autoDetectAyah != null) {
+      reciteAutoDetectAyah = autoDetectAyah;
+      _persistSetting('recite_auto_detect_ayah', autoDetectAyah.toString());
+    }
+    if (hapticOnMistake != null) {
+      reciteHapticOnMistake = hapticOnMistake;
+      _persistSetting('recite_haptic_on_mistake', hapticOnMistake.toString());
     }
   }
 
