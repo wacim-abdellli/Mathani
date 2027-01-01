@@ -5,6 +5,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:quranlab_tajweedformer/quranlab_tajweedformer.dart';
 
 import '../../../domain/models/quran_models.dart';
+import '../../../domain/use_cases/fsrs_and_recall.dart' show formatNum;
 import '../../../domain/use_cases/quran_word_aligner.dart';
 import '../../../domain/use_cases/tajweed_feedback_engine.dart';
 import '../../../domain/use_cases/tajweed_multihead_audit.dart';
@@ -125,6 +126,7 @@ class AyahFlagInfo {
     this.expectedArabic,
     this.heardArabic,
     this.detailArabic,
+    this.explanationAr,
     this.isWordLevel = false,
     this.isWholeAyah = false,
     this.isMadd = false,
@@ -152,6 +154,9 @@ class AyahFlagInfo {
 
   /// Optional exact site-window diff (e.g. `قِ ← مِ`) shown inside the inspector.
   final String? detailArabic;
+
+  /// Clear, calm Arabic explanation of what the microphone detected at this site.
+  final String? explanationAr;
 
   /// `true` when emitted by the validated `word` readout rather than a specific site.
   final bool isWordLevel;
@@ -183,6 +188,7 @@ class AyahFlagInfo {
         expectedArabic: expectedArabic,
         heardArabic: heardArabic,
         detailArabic: detailArabic,
+        explanationAr: explanationAr,
         isWordLevel: isWordLevel,
         isWholeAyah: isWholeAyah,
         isMadd: isMadd,
@@ -195,6 +201,34 @@ class AyahFlagInfo {
         ruleId: ruleId,
         wordStartMs: wordStartMs ?? this.wordStartMs,
         wordEndMs: wordEndMs ?? this.wordEndMs,
+      );
+
+  AyahFlagInfo copyWithExplanation({
+    String? labelAr,
+    String? explanationAr,
+    String? detailArabic,
+  }) =>
+      AyahFlagInfo(
+        phoneticWordIndex: phoneticWordIndex,
+        displayWordIndex: displayWordIndex,
+        siteClass: siteClass,
+        labelAr: labelAr ?? this.labelAr,
+        expectedArabic: expectedArabic,
+        heardArabic: heardArabic,
+        detailArabic: detailArabic ?? this.detailArabic,
+        explanationAr: explanationAr ?? this.explanationAr,
+        isWordLevel: isWordLevel,
+        isWholeAyah: isWholeAyah,
+        isMadd: isMadd,
+        isExperimental: isExperimental,
+        maddClass: maddClass,
+        measuredCount: measuredCount,
+        allowedCounts: allowedCounts,
+        maddRatio: maddRatio,
+        aaredAtStop: aaredAtStop,
+        ruleId: ruleId,
+        wordStartMs: wordStartMs,
+        wordEndMs: wordEndMs,
       );
 
   /// Coarse Tajweed category for color coding & end-of-session scorecard.
@@ -337,6 +371,166 @@ int _sitePriority(String cls) => switch (cls) {
       _ => 1,
     };
 
+const List<String> _unitConsonantLabelsAr = [
+  'ء', 'ب', 'ت', 'ث', 'ج', 'ح', 'خ', 'د', 'ذ', 'ر', 'ز', 'س', 'ش', 'ص',
+  'ض', 'ط', 'ظ', 'ع', 'غ', 'ف', 'ق', 'ك', 'ل', 'م', 'ن', 'ه', 'و', 'ي',
+];
+
+String? _unitConsonantLabelAr(int id) {
+  if (id == 30) return 'الغنة';
+  if (id >= 2 && id <= 29) return _unitConsonantLabelsAr[id - 2];
+  return null;
+}
+
+String? _unitVowelLabelAr(int id) => switch (id) {
+      31 => 'فتحة',
+      32 => 'كسرة',
+      33 => 'ضمة',
+      34 => 'ألف مدّ',
+      35 => 'ياء مدّ',
+      36 => 'واو مدّ',
+      _ => null,
+    };
+
+bool _isUnitVowelId(int id) => id >= 31 && id <= 36;
+
+/// Produces a clear, calm, non-ruling Arabic sentence describing what the
+/// microphone heard directly from the calibrated [TajweedFeedbackEngine] unit
+/// IDs (never diffs decoded text, never uses raw glued phonetic letters).
+String? describeCalibratedSiteFlagAr({
+  required String siteClass,
+  List<int> window = const [],
+  List<int> alternative = const [],
+  String? maddClass,
+  int? measuredCount,
+  List<int> allowedCounts = const [],
+}) {
+  // Locate the single differing position between `window` and `alternative`.
+  int? diffPos;
+  if (window.isNotEmpty && alternative.isNotEmpty) {
+    final minLen = window.length < alternative.length ? window.length : alternative.length;
+    for (var i = 0; i < minLen; i++) {
+      if (window[i] != alternative[i]) {
+        diffPos = i;
+        break;
+      }
+    }
+    diffPos ??= minLen;
+  }
+
+  String? precedingConsonant(int pos) {
+    for (var i = pos - 1; i >= 0 && i < window.length; i--) {
+      if (!_isUnitVowelId(window[i])) {
+        return _unitConsonantLabelAr(window[i]);
+      }
+    }
+    return null;
+  }
+
+  switch (siteClass) {
+    case 'cons_sub':
+      if (diffPos != null && diffPos < window.length && diffPos < alternative.length) {
+        final expName = _unitConsonantLabelAr(window[diffPos]);
+        final heardName = _unitConsonantLabelAr(alternative[diffPos]);
+        if (expName != null && heardName != null) {
+          return 'سُمع حرف «$heardName» بدلًا من «$expName»';
+        }
+      }
+      return 'سُمع حرف مختلف في هذه الكلمة';
+
+    case 'cons_del':
+      if (diffPos != null && diffPos < window.length) {
+        final expName = _unitConsonantLabelAr(window[diffPos]);
+        if (expName != null) {
+          return 'حرف «$expName» لم يُسمع بوضوح في هذه الكلمة';
+        }
+      }
+      return 'حرف لم يُسمع بوضوح في هذه الكلمة';
+
+    case 'vowel_sub':
+      if (diffPos != null && diffPos < window.length && diffPos < alternative.length) {
+        final expVowel = _unitVowelLabelAr(window[diffPos]);
+        final heardVowel = _unitVowelLabelAr(alternative[diffPos]);
+        final consName = precedingConsonant(diffPos);
+        if (expVowel != null && heardVowel != null) {
+          return consName != null
+              ? 'على حرف «$consName»: سُمعت «$heardVowel» بدلًا من «$expVowel»'
+              : 'سُمعت «$heardVowel» بدلًا من «$expVowel»';
+        }
+      }
+      return 'اختلاف محتمل في الحركة — استمع لمقطع الكلمة للمقارنة';
+
+    case 'vowel_del':
+      if (diffPos != null && diffPos < window.length) {
+        final expVowel = _unitVowelLabelAr(window[diffPos]);
+        final consName = precedingConsonant(diffPos);
+        if (expVowel != null) {
+          return consName != null
+              ? 'على حرف «$consName»: سُمع سكون بدلًا من «$expVowel»'
+              : 'سُمع سكون بدلًا من «$expVowel»';
+        }
+      }
+      return 'حركة لم تُسمع بوضوح في هذه الكلمة';
+
+    case 'vowel_ins':
+      if (diffPos != null && diffPos < alternative.length) {
+        final heardVowel = _unitVowelLabelAr(alternative[diffPos]);
+        final consName = precedingConsonant(diffPos);
+        if (heardVowel != null) {
+          return consName != null
+              ? 'زِيدت «$heardVowel» بعد حرف «$consName» الساكن'
+              : 'سُمعت حركة «$heardVowel» زائدة على حرف ساكن';
+        }
+      }
+      return 'سُمعت حركة زائدة على حرف ساكن';
+
+    case 'short_to_long':
+      if (diffPos != null && diffPos < window.length && diffPos < alternative.length) {
+        final expVowel = _unitVowelLabelAr(window[diffPos]);
+        final heardVowel = _unitVowelLabelAr(alternative[diffPos]);
+        final consName = precedingConsonant(diffPos);
+        if (expVowel != null && heardVowel != null) {
+          return consName != null
+              ? 'طوّلت «$expVowel» على حرف «$consName» فصارت «$heardVowel»'
+              : 'طوّلت «$expVowel» فصارت «$heardVowel»';
+        }
+      }
+      return 'طوّلت حركة قصيرة فصارت مدًّا';
+
+    case 'long_to_short':
+      if (diffPos != null && diffPos < window.length && diffPos < alternative.length) {
+        final expVowel = _unitVowelLabelAr(window[diffPos]);
+        final heardVowel = _unitVowelLabelAr(alternative[diffPos]);
+        if (expVowel != null && heardVowel != null) {
+          return 'قُصّر «$expVowel» فصار «$heardVowel» فقط';
+        }
+      }
+      return 'قُصّر حرف المدّ عن مقداره';
+
+    case 'madd':
+      if (measuredCount != null && allowedCounts.isNotEmpty) {
+        final allowed = allowedCounts.map(formatNum).join(' أو ');
+        return 'قِيس المدّ بـ ${formatNum(measuredCount)} حركات، والمطلوب $allowed حركات';
+      }
+      return 'تحقّق من مقدار المدّ في هذه الكلمة';
+
+    case 'qalqalah':
+      return 'لم تظهر القلقلة بوضوح على الحرف الساكن (تنبيه تجريبي)';
+
+    case 'word_del':
+      return 'هذه الكلمة لم تُسمع في تلاوتك — أعد قراءتها بوضوح';
+
+    case 'word_sub':
+      return 'نُطقت هذه الكلمة مختلفة عن نصّ الآية — استمع لمقطعها بصوتك للمقارنة';
+
+    case 'wrong_ayah':
+      return 'التلاوة لم تطابق هذه الآية — استمع لتسجيلك أو اكشف الآية للمقارنة';
+
+    default:
+      return null;
+  }
+}
+
 /// Pure helper that converts a calibrated [EngineResult] into sorted
 /// display-word [AyahFlagInfo] items. Shared by [ReciteController] and unit
 /// tests so both exercise the exact same calibrated flag logic.
@@ -362,6 +556,7 @@ List<AyahFlagInfo> buildCalibratedAyahFlags({
           displayWordIndex: 0,
           siteClass: 'wrong_ayah',
           labelAr: reciteClassLabelAr('wrong_ayah'),
+          explanationAr: describeCalibratedSiteFlagAr(siteClass: 'wrong_ayah'),
           isWholeAyah: true,
         ),
       ];
@@ -438,6 +633,11 @@ List<AyahFlagInfo> buildCalibratedAyahFlags({
           expectedArabic: expectedAr,
           heardArabic: heardAr,
           detailArabic: detailAr,
+          explanationAr: describeCalibratedSiteFlagAr(
+            siteClass: topCls,
+            window: s.window,
+            alternative: alt?.alternative ?? const [],
+          ),
         ),
         score: score,
         priority: prio,
@@ -467,6 +667,11 @@ List<AyahFlagInfo> buildCalibratedAyahFlags({
         labelAr: reciteClassLabelAr(cls),
         expectedArabic: expectedAr,
         heardArabic: heardAr,
+        explanationAr: describeCalibratedSiteFlagAr(
+          siteClass: cls,
+          window: wr.window,
+          alternative: wr.alternative,
+        ),
         isWordLevel: true,
       ),
       score: wr.fused,
@@ -501,6 +706,12 @@ List<AyahFlagInfo> buildCalibratedAyahFlags({
             displayWordIndex: dIdx,
             siteClass: 'madd',
             labelAr: reciteClassLabelAr('madd'),
+            explanationAr: describeCalibratedSiteFlagAr(
+              siteClass: 'madd',
+              maddClass: md.maddClass,
+              measuredCount: md.count[maddPreset],
+              allowedCounts: md.scoring,
+            ),
             isMadd: true,
             maddClass: md.maddClass,
             measuredCount: md.count[maddPreset],
@@ -532,6 +743,7 @@ List<AyahFlagInfo> buildCalibratedAyahFlags({
               displayWordIndex: dIdx,
               siteClass: 'qalqalah',
               labelAr: reciteClassLabelAr('qalqalah'),
+              explanationAr: describeCalibratedSiteFlagAr(siteClass: 'qalqalah'),
               isExperimental: true,
               ruleId: (wIdx == lastWordIdx) ? 'R201_QALQALAH_KUBRA' : 'R200_QALQALAH_SUGHRA',
             ),
@@ -568,6 +780,7 @@ List<AyahFlagInfo> buildCalibratedAyahFlags({
           labelAr: reciteClassLabelAr('word_sub'),
           expectedArabic: expAr,
           heardArabic: heardAr,
+          explanationAr: describeCalibratedSiteFlagAr(siteClass: 'word_sub'),
           isWordLevel: true,
         ),
         score: af.score,
@@ -585,6 +798,7 @@ List<AyahFlagInfo> buildCalibratedAyahFlags({
           labelAr: reciteClassLabelAr('word_del'),
           expectedArabic: expAr,
           heardArabic: '—',
+          explanationAr: describeCalibratedSiteFlagAr(siteClass: 'word_del'),
           isWordLevel: true,
         ),
         score: af.score,
@@ -605,6 +819,11 @@ List<AyahFlagInfo> buildCalibratedAyahFlags({
             displayWordIndex: dIdx,
             siteClass: af.siteClass,
             labelAr: reciteClassLabelAr(af.siteClass),
+            explanationAr: describeCalibratedSiteFlagAr(
+              siteClass: af.siteClass,
+              window: af.expectedUnits,
+              alternative: af.heardUnits,
+            ),
             expectedArabic: expAr,
             heardArabic: heardAr,
           ),

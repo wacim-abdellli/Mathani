@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
 import '../theme.dart';
@@ -275,44 +273,34 @@ class _SurahCartouchePainter extends CustomPainter {
         ..strokeWidth = 0.85,
     );
 
-    // Twin symmetrical scalloped rosettes flanking the Surah title
-    _drawMedallion(canvas, Offset(insetX + 20, cy), h * 0.25);
-    _drawMedallion(canvas, Offset(w - insetX - 20, cy), h * 0.25);
+    // Subtle double-gilt vertical accents & soft curved brackets flanking the title
+    // (clean manuscript lines — zero star polygons).
+    _drawSideAccent(canvas, insetX + 20, cy, h, isLeft: true);
+    _drawSideAccent(canvas, w - insetX - 20, cy, h, isLeft: false);
   }
 
-  void _drawMedallion(Canvas canvas, Offset center, double radius) {
-    final path = Path();
-    const lobes = 8;
-    for (var i = 0; i < lobes * 2; i++) {
-      final angle = i * math.pi / lobes;
-      final r = i.isEven ? radius : radius * 0.76;
-      final x = center.dx + math.cos(angle) * r;
-      final y = center.dy + math.sin(angle) * r;
-      if (i == 0) {
-        path.moveTo(x, y);
-      } else {
-        path.lineTo(x, y);
-      }
-    }
-    path.close();
+  void _drawSideAccent(Canvas canvas, double x, double cy, double h, {required bool isLeft}) {
+    final barHalfH = h * 0.24;
+    final outerBar = Paint()
+      ..color = accentColor.withValues(alpha: isDark ? 0.75 : 0.82)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.3
+      ..strokeCap = StrokeCap.round;
+    final innerBar = Paint()
+      ..color = primaryColor.withValues(alpha: isDark ? 0.55 : 0.65)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0
+      ..strokeCap = StrokeCap.round;
 
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = accentColor.withValues(alpha: isDark ? 0.26 : 0.22)
-        ..style = PaintingStyle.fill,
-    );
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = accentColor.withValues(alpha: isDark ? 0.85 : 0.90)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.0,
-    );
-    canvas.drawCircle(
-      center,
-      radius * 0.28,
-      Paint()..color = primaryColor.withValues(alpha: 0.85),
+    final dir = isLeft ? 1.0 : -1.0;
+    final bracket = Path()
+      ..moveTo(x + dir * 2.5, cy - barHalfH)
+      ..quadraticBezierTo(x - dir * 5.0, cy, x + dir * 2.5, cy + barHalfH);
+    canvas.drawPath(bracket, outerBar);
+    canvas.drawLine(
+      Offset(x + dir * 6.5, cy - barHalfH * 0.58),
+      Offset(x + dir * 6.5, cy + barHalfH * 0.58),
+      innerBar,
     );
   }
 

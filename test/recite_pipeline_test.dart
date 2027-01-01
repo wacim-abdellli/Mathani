@@ -1160,4 +1160,119 @@ void main() {
       expect(tooShort, isNull);
     });
   });
+
+  group('Clear Arabic mic diagnosis (describeCalibratedSiteFlagAr)', () {
+    test('formats every calibrated site class in clear Arabic with zero ASCII phoneme leaks', () {
+      // unit IDs: ب=3, م=25, ن=26, ل=24, ق=22, ء=2, fat=31, kas=32, dam=33, aa=34, ii=35, uu=36
+      final samples = <String, String?>{
+        'cons_sub': describeCalibratedSiteFlagAr(
+          siteClass: 'cons_sub',
+          window: [22, 32],
+          alternative: [25, 32],
+        ),
+        'cons_del': describeCalibratedSiteFlagAr(
+          siteClass: 'cons_del',
+          window: [24, 31],
+          alternative: [31],
+        ),
+        'vowel_sub': describeCalibratedSiteFlagAr(
+          siteClass: 'vowel_sub',
+          window: [3, 32],
+          alternative: [3, 31],
+        ),
+        'vowel_del': describeCalibratedSiteFlagAr(
+          siteClass: 'vowel_del',
+          window: [25, 33],
+          alternative: [25],
+        ),
+        'vowel_ins': describeCalibratedSiteFlagAr(
+          siteClass: 'vowel_ins',
+          window: [26],
+          alternative: [26, 31],
+        ),
+        'short_to_long': describeCalibratedSiteFlagAr(
+          siteClass: 'short_to_long',
+          window: [24, 31],
+          alternative: [24, 34],
+        ),
+        'long_to_short': describeCalibratedSiteFlagAr(
+          siteClass: 'long_to_short',
+          window: [24, 34],
+          alternative: [24, 31],
+        ),
+        'madd': describeCalibratedSiteFlagAr(
+          siteClass: 'madd',
+          maddClass: 'muttasil',
+          measuredCount: 2,
+          allowedCounts: [4, 5],
+        ),
+        'word_sub': describeCalibratedSiteFlagAr(siteClass: 'word_sub'),
+        'word_del': describeCalibratedSiteFlagAr(siteClass: 'word_del'),
+        'wrong_ayah': describeCalibratedSiteFlagAr(siteClass: 'wrong_ayah'),
+      };
+
+      expect(samples['cons_sub'], contains('م'));
+      expect(samples['cons_sub'], contains('ق'));
+      expect(samples['vowel_sub'], contains('ب'));
+      expect(samples['vowel_sub'], contains('فتحة'));
+      expect(samples['vowel_sub'], contains('كسرة'));
+      expect(samples['vowel_del'], contains('سكون'));
+      expect(samples['vowel_ins'], contains('فتحة'));
+      expect(samples['short_to_long'], contains('ألف مدّ'));
+      expect(samples['long_to_short'], contains('فتحة'));
+      expect(samples['madd'], contains('2'));
+      expect(samples['madd'], contains('4 أو 5'));
+
+      for (final e in samples.entries) {
+        expect(e.value, isNotNull, reason: '${e.key} returned null');
+        expect(e.value, isNotEmpty, reason: '${e.key} returned empty');
+        expect(RegExp(r'[A-Za-z]').hasMatch(e.value!), isFalse, reason: 'ASCII leak in ${e.key}: ${e.value}');
+      }
+    });
+
+    test('buildCalibratedAyahFlags populates explanationAr on planted c16_l64/Husary_112001_vsub2', () {
+      final root = jsonDecode(File('test/fixtures/engine_vectors_v4.json').readAsStringSync()) as Map<String, dynamic>;
+      final baseCal = root['calibration'] as String;
+      final cases = (root['cases'] as List).cast<Map<String, dynamic>>();
+      final planted = cases.firstWhere((c) => c['id'] == 'c16_l64/Husary_112001_vsub2');
+      final rawHeads = (planted['heads'] as Map).cast<String, dynamic>();
+      final heads = <String, EngineHeadMatrix>{
+        for (final entry in rawHeads.entries)
+          entry.key: () {
+            final m = (entry.value as Map).cast<String, dynamic>();
+            final bytes = base64Decode(m['float32le_base64'] as String);
+            return EngineHeadMatrix(
+              frames: m['frames'] as int,
+              classes: m['classes'] as int,
+              values: Float32List.view(bytes.buffer, bytes.offsetInBytes, bytes.lengthInBytes ~/ 4),
+            );
+          }(),
+      };
+      final inp = (planted['input'] as Map).cast<String, dynamic>();
+      final eval = TajweedFeedbackEngine.evaluate(
+        input: EngineInput(
+          units: (inp['units'] as List).cast<int>(),
+          words: (inp['words'] as List).cast<int>(),
+        ),
+        heads: heads,
+        calibrationJson: baseCal,
+        context: 'c16_l64',
+        preset: 'strict',
+        computeMadd: false,
+        computeAttrs: false,
+      );
+      final flags = buildCalibratedAyahFlags(
+        eval: eval,
+        mode: ReciteMode.memorization,
+        preset: 'strict',
+        optInQalqalah: false,
+        waslBoundary: false,
+        phoneticCount: eval.words.length,
+        displayWordCount: eval.words.length,
+      );
+      expect(flags, isNotEmpty);
+      expect(flags.first.explanationAr, isNotNull);
+      expect(flags.first.explanationAr, isNotEmpty);
+    });
+  });
 }

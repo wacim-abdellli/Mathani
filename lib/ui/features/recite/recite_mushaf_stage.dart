@@ -290,14 +290,11 @@ class _ReciteMushafStageState extends State<ReciteMushafStage> {
         color: bandBg,
         borderRadius: BorderRadius.circular(12),
         border: isActive
-            ? Border(
-                right: BorderSide(color: accent.withValues(alpha: isNoted ? 0.90 : 0.65), width: 3.0),
+            ? Border.all(
+                color: accent.withValues(alpha: isNoted ? 0.55 : 0.35),
+                width: isNoted ? 1.3 : 1.0,
               )
-            : (hasPastMistake && !isPassed && !isNoted
-                ? Border(
-                    right: BorderSide(color: amber.withValues(alpha: 0.45), width: 2.0),
-                  )
-                : null),
+            : null,
       ),
       child: Wrap(
         textDirection: TextDirection.rtl,
@@ -345,7 +342,11 @@ class _ReciteMushafStageState extends State<ReciteMushafStage> {
               label: formatNum(verse.verseNumber),
               strokeColor: isNoted
                   ? accent
-                  : (isPassed ? green : (isActive ? p.brandAccent : p.textMuted.withValues(alpha: 0.55))),
+                  : (isPassed
+                      ? green
+                      : (hasPastMistake
+                          ? amber.withValues(alpha: 0.60)
+                          : (isActive ? p.brandAccent : p.textMuted.withValues(alpha: 0.55)))),
               fillColor: p.bgSurface,
               textColor: isNoted
                   ? accent

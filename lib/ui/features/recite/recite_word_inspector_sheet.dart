@@ -152,12 +152,23 @@ class _WordInspectorBody extends StatelessWidget {
                         accent: accent,
                         green: green,
                       ),
+                      if (flag?.explanationAr != null &&
+                          flag!.explanationAr!.trim().isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          flag!.explanationAr!,
+                          textAlign: TextAlign.center,
+                          style: AtlasTypography.caption(p.textSecondary),
+                        ),
+                      ],
                     ] else if (flag != null && !flag!.isWholeAyah) ...[
                       const SizedBox(height: 8),
                       Divider(height: 1, color: accent.withValues(alpha: 0.28)),
                       const SizedBox(height: 8),
                       Text(
-                        'ملاحظة في ${flag!.shortTagAr} — استمع لتسجيلك ثم للقارئ لمقارنة النطق.',
+                        (flag!.explanationAr != null && flag!.explanationAr!.trim().isNotEmpty)
+                            ? flag!.explanationAr!
+                            : 'ملاحظة في ${flag!.shortTagAr} — استمع لتسجيلك ثم للقارئ لمقارنة النطق.',
                         textAlign: TextAlign.center,
                         style: AtlasTypography.caption(p.textSecondary),
                       ),
@@ -210,6 +221,53 @@ class _WordInspectorBody extends StatelessWidget {
                   ],
                 ),
               ),
+            if (flag?.isWholeAyah == true) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: p.isDark ? 0.12 : 0.06),
+                  borderRadius: AtlasRadii.mdBorder,
+                  border: Border.all(color: accent.withValues(alpha: 0.42)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (flag?.explanationAr != null && flag!.explanationAr!.trim().isNotEmpty) ...[
+                      Text(
+                        flag!.explanationAr!,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 12.6,
+                          height: 1.45,
+                          fontWeight: FontWeight.w700,
+                          color: p.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Divider(height: 1, color: accent.withValues(alpha: 0.28)),
+                      const SizedBox(height: 10),
+                    ],
+                    Text(
+                      'الآية المطلوبة:',
+                      textAlign: TextAlign.center,
+                      style: AtlasTypography.caption(p.textMuted),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      verse.textUthmani,
+                      textDirection: TextDirection.rtl,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontFamily: ctrl.effectiveRiwaya.fontFamily,
+                        fontSize: 22,
+                        height: 1.75,
+                        color: p.textPrimary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             if (flag?.ruleId != null) ...[
               const SizedBox(height: 10),
               _CitationCard(ruleId: flag!.ruleId!, p: p),

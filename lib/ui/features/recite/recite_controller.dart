@@ -803,6 +803,12 @@ class ReciteController extends ChangeNotifier {
     _safeNotify();
   }
 
+  void clearDetectCandidates() {
+    if (_detectCandidates.isEmpty) return;
+    _detectCandidates = const [];
+    _safeNotify();
+  }
+
   void setHapticOnMistake(bool enabled) {
     if (_hapticOnMistake == enabled) return;
     _hapticOnMistake = enabled;
@@ -845,10 +851,19 @@ class ReciteController extends ChangeNotifier {
       _endpointTimer?.cancel();
       _endpointTimer = null;
       unawaited(_adoptDetectedAyah(loc.exactMatch!, epoch));
-    } else if (loc.shouldShowCandidates) {
-      _detectCandidates = loc.candidates;
-      _calmHintAr = 'اختر السورة والآية المقصودة أدناه أو واصل التلاوة';
-      _safeNotify();
+    } else if (_audioMonitor.status != AudioHealthStatus.noisy &&
+        loc.shouldShowCandidates &&
+        loc.confidence >= 0.76) {
+      final topSim = loc.candidates.first.similarity;
+      final filtered = [
+        for (final c in loc.candidates)
+          if (c.similarity >= 0.74 && (topSim - c.similarity) <= 0.06) c,
+      ];
+      if (filtered.isNotEmpty) {
+        _detectCandidates = filtered;
+        _calmHintAr = 'اختر السورة والآية المقصودة أدناه أو واصل التلاوة';
+        _safeNotify();
+      }
     } else if (isPaused && _lastMeaningfulTokenCount >= 6) {
       _calmHintAr = 'لم أتمكّن من تحديد الآية بعد — اقرأ آية كاملة بوضوح';
       _safeNotify();
@@ -1302,6 +1317,7 @@ class ReciteController extends ChangeNotifier {
     cancelAutoRetry();
     _activeIdx = idx.clamp(0, list.length - 1);
     _availableResumeVerse = null;
+    _detectCandidates = const [];
     _clearActiveAyahSpanProgress();
     _pausedOnNote = _resultsByVerse[activeVerse?.verseNumber]?.isActiveNote == true;
     _calmHintAr = null;
@@ -1402,6 +1418,19 @@ class ReciteController extends ChangeNotifier {
     }
   }
 
+  /// Reveals all words of [verseNumber] in-place without changing global `hidePolicy`.
+  void revealEntireAyah(int verseNumber) {
+    cancelAutoRetry();
+    final idx = activeVerses.indexWhere((v) => v.verseNumber == verseNumber);
+    if (idx < 0) return;
+    HapticFeedback.selectionClick();
+    final dispLen = displayWordsFor(activeVerses[idx]).length;
+    _hintWordCountByVerse[verseNumber] = dispLen;
+    _suggestHintGlow = false;
+    _showMidAyahRescue = false;
+    _safeNotify();
+  }
+
   void triggerTieredHint() {
     final v = activeVerse;
     if (v == null) return;
@@ -1411,10 +1440,14 @@ class ReciteController extends ChangeNotifier {
     _showMidAyahRescue = false;
     _resetStuckTimer();
     final res = _resultsByVerse[v.verseNumber];
-    if (res != null && res.isActiveNote) {
-      _peekedFlagWordsByVerse[v.verseNumber] = res.flaggedDisplayWordIndices;
-      _safeNotify();
-      return;
+    if (res != null && res.isActiveNote && !res.flags.any((f) => f.isWholeAyah)) {
+      final flagged = res.flaggedDisplayWordIndices;
+      final already = _peekedFlagWordsByVerse[v.verseNumber] ?? const <int>{};
+      if (flagged.any((i) => !already.contains(i))) {
+        _peekedFlagWordsByVerse[v.verseNumber] = {...already, ...flagged};
+        _safeNotify();
+        return;
+      }
     }
     final dispLen = displayWordsFor(v).length;
     final prev = _hintWordCountByVerse[v.verseNumber] ?? 0;
@@ -1601,6 +1634,7 @@ class ReciteController extends ChangeNotifier {
     if (res == null) return;
     HapticFeedback.selectionClick();
     _resultsByVerse[verseNumber] = res.copyWith(dismissed: true);
+    _detectCandidates = const [];
     vm.resolveReciteMistake(_currentSpec.surahNumber, verseNumber, immediate: true);
     if (activeVerse?.verseNumber == verseNumber && _pausedOnNote) {
       _pausedOnNote = false;
@@ -1668,6 +1702,7 @@ class ReciteController extends ChangeNotifier {
       _clearActiveAyahSpanProgress();
     }
     _peekedFlagWordsByVerse.remove(verseNumber);
+    _detectCandidates = const [];
     _pausedOnNote = false;
     _showResults = false;
     _saveResumePoint();
@@ -1679,6 +1714,7 @@ class ReciteController extends ChangeNotifier {
 
   /// Restarts the active ayah explicitly from word 1 (clears verified prefix).
   Future<void> restartAyahFromBeginning(int verseNumber) async {
+    _detectCandidates = const [];
     _clearActiveAyahSpanProgress();
     await retrySingleAyah(verseNumber);
   }
@@ -1910,6 +1946,9 @@ class ReciteController extends ChangeNotifier {
     _isOpening = false;
     _lastPlace = null;
     _lastTokens = const [];
+    if (!_reciteAnywhereWaiting) {
+      _detectCandidates = const [];
+    }
 
     await _chunkSub?.cancel();
     await _eventSub?.cancel();
@@ -2225,11 +2264,14 @@ class ReciteController extends ChangeNotifier {
     if (_isUsingSampleClip || place == null) return;
 
     // Cross-Surah auto-detect when user opens a Surah and recites a different ayah/Surah.
+    // In normal Surah/Maqta' mode (`!_reciteAnywhereWaiting`), ONLY jump silently on a
+    // high-confidence exact lock in non-noisy audio — NEVER pop up a random ayah list!
     if (isHafs &&
         !_selfReciteMode &&
         !_autoDetectBusy &&
         _autoDetectAyah &&
         _resultsByVerse.isEmpty &&
+        _audioMonitor.status != AudioHealthStatus.noisy &&
         _sharedLocator != null &&
         (place.isUnmatchedSpeech || place.followedWordCount == 0) &&
         meaningfulCount >= 6) {
@@ -2237,15 +2279,12 @@ class ReciteController extends ChangeNotifier {
         decoded.tokens,
         preferredSurah: _currentSpec.surahNumber,
       );
-      if (loc.isConfidentLock && loc.exactMatch != null) {
+      if (loc.isConfidentLock && loc.exactMatch != null && loc.confidence >= 0.80) {
         final em = loc.exactMatch!;
         if (em.surah != _currentSpec.surahNumber || em.ayah != activeVerse?.verseNumber) {
           unawaited(_adoptDetectedAyah(em, epoch));
           return;
         }
-      } else if (loc.needsDisambiguation || loc.shouldShowCandidates) {
-        _detectCandidates = loc.candidates;
-        _safeNotify();
       }
     }
 
@@ -2325,13 +2364,15 @@ class ReciteController extends ChangeNotifier {
                     (phCount >= 3 && wordsCoveredInTake <= 0))));
 
     // Before completing any ayah, try a relaxed pause-time auto-detect on unmatched
-    // speech so reciting a short or different ayah jumps smoothly instead of flagging red.
+    // speech (only in non-noisy audio) so reciting a different ayah jumps smoothly
+    // on a high-confidence match without popping up a distracting list.
     if (!_reciteAnywhereWaiting &&
         _resultsByVerse.isEmpty &&
         _autoDetectAyah &&
         isHafs &&
         !_selfReciteMode &&
         !_autoDetectBusy &&
+        _audioMonitor.status != AudioHealthStatus.noisy &&
         _sharedLocator != null &&
         isUnmatched &&
         !isSpeech &&
@@ -2341,15 +2382,12 @@ class ReciteController extends ChangeNotifier {
         preferredSurah: _currentSpec.surahNumber,
         isPausedOrFinal: true,
       );
-      if (loc.isConfidentLock && loc.exactMatch != null) {
+      if (loc.isConfidentLock && loc.exactMatch != null && loc.confidence >= 0.80) {
         final em = loc.exactMatch!;
         if (em.surah != _currentSpec.surahNumber || em.ayah != verse?.verseNumber) {
           unawaited(_adoptDetectedAyah(em, epoch));
           return;
         }
-      } else if (loc.shouldShowCandidates) {
-        _detectCandidates = loc.candidates;
-        _safeNotify();
       }
     }
     final isStrayGarbage = _lastMeaningfulTokenCount > 0 &&
@@ -2562,6 +2600,9 @@ class ReciteController extends ChangeNotifier {
           labelAr:
               'قرأت الآية ${formatNum(jumpedVerseNum)} بدلًا من الآية ${formatNum(verse.verseNumber)}',
           detailArabic: jumpedUthmaniSnippet,
+          explanationAr: jumpedUthmaniSnippet != null
+              ? 'التقط الميكروفون منك: «$jumpedUthmaniSnippet» — المطلوب الآية ${formatNum(verse.verseNumber)}.'
+              : 'انتقلت إلى الآية ${formatNum(jumpedVerseNum)} — أعد قراءة الآية ${formatNum(verse.verseNumber)}.',
           heardArabic: heardSnippet.isNotEmpty ? heardSnippet : null,
           isWholeAyah: true,
         ),
@@ -2642,6 +2683,7 @@ class ReciteController extends ChangeNotifier {
     if (_isEvaluating || epoch != _takeEpoch) return;
     final verse = activeVerse;
     if (verse == null) return;
+    _detectCandidates = const [];
     final effectiveStartWordIdx = evalStartWordIdx ?? _ayahResumePhoneticWord;
     final effectiveEndWordIdx = evalEndWordIdx;
 
@@ -2887,6 +2929,7 @@ class ReciteController extends ChangeNotifier {
           startWordIdx: effectiveStartWordIdx,
           endWordIdx: effectiveEndWordIdx,
           trimLeadingMs: trimLeadingMs,
+          decodedTokens: decoded.tokens,
         ));
         return;
       }
@@ -2913,6 +2956,7 @@ class ReciteController extends ChangeNotifier {
         startWordIdx: effectiveStartWordIdx,
         endWordIdx: effectiveEndWordIdx,
         trimLeadingMs: trimLeadingMs,
+        decodedTokens: decoded.tokens,
       );
       evalSw.stop();
       totalSw.stop();
@@ -3101,6 +3145,7 @@ class ReciteController extends ChangeNotifier {
     int startWordIdx = 0,
     int? endWordIdx,
     int trimLeadingMs = 0,
+    List<TajweedToken> decodedTokens = const [],
   }) async {
     Uint8List? wavBytes;
     try {
@@ -3119,6 +3164,7 @@ class ReciteController extends ChangeNotifier {
         startWordIdx: startWordIdx,
         endWordIdx: endWordIdx,
         trimLeadingMs: trimLeadingMs,
+        decodedTokens: decodedTokens,
       );
       if (reportSession != null) {
         _tf.reportRecitedDeferred(
@@ -3160,6 +3206,7 @@ class ReciteController extends ChangeNotifier {
     int startWordIdx = 0,
     int? endWordIdx,
     int trimLeadingMs = 0,
+    List<TajweedToken> decodedTokens = const [],
   }) async {
     if (!canJudge) {
       return AyahTakeResult(
@@ -3223,7 +3270,7 @@ class ReciteController extends ChangeNotifier {
               ))
             : null);
 
-    final flags = buildCalibratedAyahFlags(
+    final rawFlags = buildCalibratedAyahFlags(
       eval: eval,
       mode: _mode,
       preset: preset,
@@ -3234,6 +3281,20 @@ class ReciteController extends ChangeNotifier {
       phoneticToDisplayMap: alignMap,
     );
 
+    // Enrich `wrong_ayah` display message ONLY (never changes calibrated judgement!)
+    // so the learner immediately understands WHY the mic stopped them.
+    final flags = [
+      for (final f in rawFlags)
+        f.siteClass == 'wrong_ayah'
+            ? _enrichWrongAyahDisplay(
+                flag: f,
+                verse: verse,
+                decodedTokens: decodedTokens,
+                meanConf: eval.multiHeadAudit?.meanConf,
+              )
+            : f,
+    ];
+
     return AyahTakeResult(
       state: flags.isEmpty ? AyahState.passed : AyahState.noted,
       heardArabic: heardArabic,
@@ -3242,6 +3303,75 @@ class ReciteController extends ChangeNotifier {
       wordCount: phoneticCount,
       waslBoundary: waslBoundary,
       wavBytes: wavBytes,
+    );
+  }
+
+  AyahFlagInfo _enrichWrongAyahDisplay({
+    required AyahFlagInfo flag,
+    required CanonicalVerse verse,
+    required List<TajweedToken> decodedTokens,
+    double? meanConf,
+  }) {
+    // Case A: noisy or weak microphone audio.
+    if (_audioMonitor.status == AudioHealthStatus.noisy ||
+        _audioMonitor.status == AudioHealthStatus.tooFar ||
+        (meanConf ?? 1.0) < 0.65) {
+      return flag.copyWithExplanation(
+        labelAr: 'لم يتضح صوت التلاوة',
+        explanationAr:
+            'يوجد ضجيج أو ضعف في الصوت حول الميكروفون — اقترب قليلًا وأعد الآية ${formatNum(verse.verseNumber)} بوضوح.',
+      );
+    }
+
+    // Case B: offline locator recognized another real Quranic ayah in the take.
+    if (_sharedLocator != null && decodedTokens.isNotEmpty) {
+      final loc = _sharedLocator!.locate(
+        decodedTokens,
+        preferredSurah: _currentSpec.surahNumber,
+        isPausedOrFinal: true,
+      );
+      if (loc.candidates.isNotEmpty && loc.confidence >= 0.74 && loc.spokenLength >= 5) {
+        final top = loc.candidates.first;
+        if (top.surah == _currentSpec.surahNumber && top.ayah != verse.verseNumber) {
+          String? snippet;
+          final matched = _allVerses.where((v) => v.verseNumber == top.ayah);
+          if (matched.isNotEmpty) {
+            final jWords = displayWordsFor(matched.first);
+            if (jWords.isNotEmpty) {
+              final head = jWords.length > 5 ? jWords.sublist(0, 5) : jWords;
+              snippet = jWords.length > 5 ? '${head.join(' ')}...' : head.join(' ');
+            }
+          }
+          return flag.copyWithExplanation(
+            labelAr:
+                'قرأت الآية ${formatNum(top.ayah)} بدلًا من الآية ${formatNum(verse.verseNumber)}',
+            detailArabic: snippet,
+            explanationAr: snippet != null
+                ? 'التقط الميكروفون منك: «$snippet» — أعد الآية ${formatNum(verse.verseNumber)}.'
+                : 'التقط الميكروفون الآية ${formatNum(top.ayah)} — أعد الآية ${formatNum(verse.verseNumber)}.',
+          );
+        } else if (top.surah != _currentSpec.surahNumber) {
+          String surahName = 'سورة ${formatNum(top.surah)}';
+          for (final e in vm.surahCatalog) {
+            if (e.surahNumber == top.surah) {
+              surahName = e.nameAr;
+              break;
+            }
+          }
+          return flag.copyWithExplanation(
+            labelAr: 'يبدو أنك قرأت من $surahName (آية ${formatNum(top.ayah)})',
+            explanationAr:
+                'أنت الآن في ${_currentSpec.nameAr} • الآية ${formatNum(verse.verseNumber)} — اضغط «اكشف الآية» للمراجعة أو أعد التلاوة.',
+          );
+        }
+      }
+    }
+
+    // Case C: other unmatched speech.
+    return flag.copyWithExplanation(
+      labelAr: 'التلاوة لم تطابق الآية ${formatNum(verse.verseNumber)}',
+      explanationAr:
+          'استمع لتسجيلك لمعرفة ما التقطه الميكروفون، أو اضغط «اكشف الآية» لمراجعة نصّها.',
     );
   }
 

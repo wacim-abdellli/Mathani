@@ -682,9 +682,15 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
           QuranMiniPlayerDock(vm: widget.vm, palette: p),
         if (!_ctrl.showResults &&
             _ctrl.audioHealthStatus != AudioHealthStatus.good &&
-            (_ctrl.isListening || _ctrl.isEvaluating))
+            (_ctrl.isListening || _ctrl.isEvaluating) &&
+            !(_ctrl.activeVerse != null &&
+                _ctrl.resultFor(_ctrl.activeVerse!.verseNumber)?.isActiveNote == true &&
+                _ctrl.resultFor(_ctrl.activeVerse!.verseNumber)!.flags.first.labelAr ==
+                    'لم يتضح صوت التلاوة'))
           _buildAudioHealthBanner(),
-        if (!_ctrl.showResults && _ctrl.detectCandidates.isNotEmpty)
+        if (!_ctrl.showResults &&
+            _ctrl.isReciteAnywhereWaiting &&
+            _ctrl.detectCandidates.isNotEmpty)
           _buildDisambiguationBar(),
         if (!_ctrl.showResults &&
             !_ctrl.isReciteAnywhereWaiting &&
@@ -911,15 +917,25 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
         children: [
           Row(
             children: [
-              Icon(Icons.auto_awesome_rounded, size: 15, color: p.brandAccent),
+              Icon(Icons.menu_book_rounded, size: 15, color: p.brandAccent),
               const SizedBox(width: 6),
-              Text(
-                'أي موضع تقصد؟',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w800,
-                  color: p.textPrimary,
+              Expanded(
+                child: Text(
+                  'أي موضع تقصد؟',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: p.textPrimary,
+                  ),
                 ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                tooltip: 'إخفاء',
+                icon: Icon(Icons.close_rounded, size: 16, color: p.textSecondary),
+                onPressed: _ctrl.clearDetectCandidates,
               ),
             ],
           ),
@@ -1423,8 +1439,20 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
     final accent = TajweedColors.forFlag(p, primaryFlag);
     final green = TajweedColors.verifiedGreen(p);
     final hasWav = _ctrl.wavFor(verse.verseNumber) != null;
-    final isPlayingOwn = _ctrl.replayingOwnVoice && _ctrl.replayingVerse == verse.verseNumber;
+    final isPlayingOwn = _ctrl.replayingOwnVoice &&
+        !_ctrl.isReplayingWordClip &&
+        _ctrl.replayingVerse == verse.verseNumber;
+    final isPlayingWordClip = _ctrl.replayingOwnVoice &&
+        _ctrl.isReplayingWordClip &&
+        _ctrl.replayingVerse == verse.verseNumber;
     final qariPlaying = _ctrl.isQariPlayingVerse(verse.verseNumber);
+    final canRevealAyah = primaryFlag.isWholeAyah &&
+        _ctrl.hidePolicy != ReciteHidePolicy.visible &&
+        _ctrl.hintWordCountFor(verse.verseNumber) < words.length;
+    final canPlayWordSlice = !primaryFlag.isWholeAyah &&
+        primaryFlag.wordStartMs != null &&
+        primaryFlag.wordEndMs != null &&
+        hasWav;
 
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 0, 12, 6),
@@ -1447,46 +1475,87 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
               verse: verse,
               flag: primaryFlag,
             ),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Icon(Icons.error_rounded, size: 18, color: accent),
-                const SizedBox(width: 7),
-                Expanded(
-                  child: Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          primaryFlag.labelAr,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: accent),
-                        ),
-                      ),
-                      if (quranWord != null) ...[
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
-                          decoration: BoxDecoration(
-                            color: p.bgSurface.withValues(alpha: p.isDark ? 0.55 : 0.90),
-                            borderRadius: AtlasRadii.pillBorder,
-                            border: Border.all(color: accent.withValues(alpha: 0.42)),
-                          ),
-                          child: Text(
-                            quranWord,
-                            textDirection: TextDirection.rtl,
-                            style: TextStyle(
-                              fontFamily: _ctrl.effectiveRiwaya.fontFamily,
-                              fontSize: 16.5,
-                              height: 1.4,
-                              color: p.textPrimary,
+                Row(
+                  children: [
+                    Icon(Icons.error_rounded, size: 18, color: accent),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              primaryFlag.labelAr,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: accent),
                             ),
                           ),
-                        ),
-                      ],
-                    ],
-                  ),
+                          if (quranWord != null) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: p.bgSurface.withValues(alpha: p.isDark ? 0.55 : 0.90),
+                                borderRadius: AtlasRadii.pillBorder,
+                                border: Border.all(color: accent.withValues(alpha: 0.42)),
+                              ),
+                              child: Text(
+                                quranWord,
+                                textDirection: TextDirection.rtl,
+                                style: TextStyle(
+                                  fontFamily: _ctrl.effectiveRiwaya.fontFamily,
+                                  fontSize: 16.5,
+                                  height: 1.4,
+                                  color: p.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (res.flags.length > 1) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: accent.withValues(alpha: p.isDark ? 0.25 : 0.14),
+                                borderRadius: AtlasRadii.pillBorder,
+                              ),
+                              child: Text(
+                                '+${formatNum(res.flags.length - 1)} مواضع أخرى',
+                                style: TextStyle(
+                                  fontSize: 10.0,
+                                  fontWeight: FontWeight.w800,
+                                  color: accent,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    Icon(Icons.chevron_left_rounded, size: 18, color: accent.withValues(alpha: 0.8)),
+                  ],
                 ),
-                Icon(Icons.chevron_left_rounded, size: 18, color: accent.withValues(alpha: 0.8)),
+                if (primaryFlag.explanationAr != null &&
+                    primaryFlag.explanationAr!.trim().isNotEmpty) ...[
+                  const SizedBox(height: 5),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 25),
+                    child: Text(
+                      primaryFlag.explanationAr!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.4,
+                        height: 1.38,
+                        fontWeight: FontWeight.w600,
+                        color: p.textSecondary,
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -1506,6 +1575,27 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                 icon: Icon(qariPlaying ? Icons.stop_rounded : Icons.volume_up_rounded, size: 16),
                 label: Text(qariPlaying ? 'إيقاف' : 'القارئ', style: const TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700)),
               ),
+              if (canPlayWordSlice)
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    foregroundColor: isPlayingWordClip ? accent : p.brandPrimary,
+                  ),
+                  onPressed: () => _ctrl.playOwnWordClip(
+                    verse.verseNumber,
+                    startMs: primaryFlag.wordStartMs!,
+                    endMs: primaryFlag.wordEndMs!,
+                  ),
+                  icon: Icon(
+                    isPlayingWordClip ? Icons.stop_rounded : Icons.graphic_eq_rounded,
+                    size: 16,
+                  ),
+                  label: Text(
+                    isPlayingWordClip ? 'إيقاف' : 'اسمع الكلمة',
+                    style: const TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700),
+                  ),
+                ),
               if (hasWav)
                 TextButton.icon(
                   style: TextButton.styleFrom(
@@ -1523,6 +1613,17 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                             : 'تسجيلك'),
                     style: const TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700),
                   ),
+                ),
+              if (canRevealAyah)
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    foregroundColor: p.brandPrimary,
+                  ),
+                  onPressed: () => _ctrl.revealEntireAyah(verse.verseNumber),
+                  icon: const Icon(Icons.visibility_rounded, size: 15),
+                  label: const Text('اكشف الآية', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700)),
                 ),
               if (_ctrl.hasMidAyahResume)
                 TextButton(
