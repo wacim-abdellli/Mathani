@@ -2602,6 +2602,10 @@ class ReciteController extends ChangeNotifier {
           explanationAr: jumpedUthmaniSnippet != null
               ? 'التقط الميكروفون منك: «$jumpedUthmaniSnippet» — المطلوب الآية ${formatNum(verse.verseNumber)}.'
               : 'انتقلت إلى الآية ${formatNum(jumpedVerseNum)} — أعد قراءة الآية ${formatNum(verse.verseNumber)}.',
+          expectedCueAr: 'الآية ${formatNum(verse.verseNumber)}',
+          heardCueAr: jumpedUthmaniSnippet != null
+              ? '«$jumpedUthmaniSnippet» (آية ${formatNum(jumpedVerseNum)})'
+              : 'الآية ${formatNum(jumpedVerseNum)}',
           heardArabic: heardSnippet.isNotEmpty ? heardSnippet : null,
           isWholeAyah: true,
         ),
@@ -2697,22 +2701,22 @@ class ReciteController extends ChangeNotifier {
     final prevPlace = _lastPlace;
     final wasWasl = waslSplitMs != null;
 
-    // Choose exact start of the clean ayah audio (after leading chatter, clean
-    // restart from word 0, Ta'awwudh/Basmalah, or long leading silence).
-    final hasSpokenPrefixCut = (_ayahStartMs != null && _ayahStartMs! > 150) ||
-        (_restartStartMs != null && _restartStartMs! > 150) ||
-        (_openingEndMs != null && _openingEndMs! > 150);
+    // Choose exact start of the clean ayah audio with generous onset cushions
+    // so soft bilabial nasals (مَن / مِن) are never trimmed before the vowel peak.
+    final hasSpokenPrefixCut = (_ayahStartMs != null && _ayahStartMs! > 280) ||
+        (_restartStartMs != null && _restartStartMs! > 220) ||
+        (_openingEndMs != null && _openingEndMs! > 220);
     final needsAcousticReRun = wasWasl || hasSpokenPrefixCut;
 
     var startMs = 0;
-    if (_ayahStartMs != null && _ayahStartMs! > 150) {
-      startMs = (_ayahStartMs! - 120).clamp(0, _takeBuf.totalMs);
-    } else if (_restartStartMs != null && _restartStartMs! > 150) {
-      startMs = (_restartStartMs! - 80).clamp(0, _takeBuf.totalMs);
-    } else if (_openingEndMs != null && _openingEndMs! > 150) {
-      startMs = (_openingEndMs! - 80).clamp(0, _takeBuf.totalMs);
-    } else if (_firstMeaningfulTokenMs != null && _firstMeaningfulTokenMs! > 650) {
-      startMs = (_firstMeaningfulTokenMs! - 150).clamp(0, _takeBuf.totalMs);
+    if (_ayahStartMs != null && _ayahStartMs! > 280) {
+      startMs = (_ayahStartMs! - 240).clamp(0, _takeBuf.totalMs);
+    } else if (_restartStartMs != null && _restartStartMs! > 220) {
+      startMs = (_restartStartMs! - 180).clamp(0, _takeBuf.totalMs);
+    } else if (_openingEndMs != null && _openingEndMs! > 220) {
+      startMs = (_openingEndMs! - 180).clamp(0, _takeBuf.totalMs);
+    } else if (_firstMeaningfulTokenMs != null && _firstMeaningfulTokenMs! > 1200) {
+      startMs = (_firstMeaningfulTokenMs! - 320).clamp(0, _takeBuf.totalMs);
     }
 
     // Snapshot pure single-ayah PCM slice (for own-voice WAV replay AND sliced eval).
@@ -3311,6 +3315,17 @@ class ReciteController extends ChangeNotifier {
     required List<TajweedToken> decodedTokens,
     double? meanConf,
   }) {
+    // Loud/clipped mic audio (strong voice too close to phone).
+    if (_audioMonitor.status == AudioHealthStatus.clipping) {
+      return flag.copyWithExplanation(
+        labelAr: 'الصوت مرتفع جدًا عند الميكروفون',
+        explanationAr:
+            'أبعد الهاتف قليلًا عن فمك وأعد الآية ${formatNum(verse.verseNumber)} بصوت متوسّط.',
+        expectedCueAr: 'الآية ${formatNum(verse.verseNumber)} بصوت واضح',
+        heardCueAr: 'تشوّه الصوت بسبب قرب الميكروفون',
+      );
+    }
+
     // Case A: noisy or weak microphone audio.
     if (_audioMonitor.status == AudioHealthStatus.noisy ||
         _audioMonitor.status == AudioHealthStatus.tooFar ||
@@ -3319,6 +3334,10 @@ class ReciteController extends ChangeNotifier {
         labelAr: 'لم يتضح صوت التلاوة',
         explanationAr:
             'يوجد ضجيج أو ضعف في الصوت حول الميكروفون — اقترب قليلًا وأعد الآية ${formatNum(verse.verseNumber)} بوضوح.',
+        expectedCueAr: 'الآية ${formatNum(verse.verseNumber)} بصوت هادئ وواضح',
+        heardCueAr: _audioMonitor.status == AudioHealthStatus.tooFar
+            ? 'صوت بعيد أو خافت'
+            : 'ضجيج أو صوت غير واضح',
       );
     }
 
@@ -3348,6 +3367,10 @@ class ReciteController extends ChangeNotifier {
             explanationAr: snippet != null
                 ? 'التقط الميكروفون منك: «$snippet» — أعد الآية ${formatNum(verse.verseNumber)}.'
                 : 'التقط الميكروفون الآية ${formatNum(top.ayah)} — أعد الآية ${formatNum(verse.verseNumber)}.',
+            expectedCueAr: 'الآية ${formatNum(verse.verseNumber)}',
+            heardCueAr: snippet != null
+                ? '«$snippet» (آية ${formatNum(top.ayah)})'
+                : 'الآية ${formatNum(top.ayah)}',
           );
         } else if (top.surah != _currentSpec.surahNumber) {
           String surahName = 'سورة ${formatNum(top.surah)}';
@@ -3361,6 +3384,8 @@ class ReciteController extends ChangeNotifier {
             labelAr: 'يبدو أنك قرأت من $surahName (آية ${formatNum(top.ayah)})',
             explanationAr:
                 'أنت الآن في ${_currentSpec.nameAr} • الآية ${formatNum(verse.verseNumber)} — اضغط «اكشف الآية» للمراجعة أو أعد التلاوة.',
+            expectedCueAr: '${_currentSpec.nameAr} • آية ${formatNum(verse.verseNumber)}',
+            heardCueAr: '$surahName • آية ${formatNum(top.ayah)}',
           );
         }
       }
@@ -3371,6 +3396,8 @@ class ReciteController extends ChangeNotifier {
       labelAr: 'التلاوة لم تطابق الآية ${formatNum(verse.verseNumber)}',
       explanationAr:
           'استمع لتسجيلك لمعرفة ما التقطه الميكروفون، أو اضغط «اكشف الآية» لمراجعة نصّها.',
+      expectedCueAr: 'الآية ${formatNum(verse.verseNumber)}',
+      heardCueAr: 'تلاوة لم تطابق نصّ الآية',
     );
   }
 

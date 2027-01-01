@@ -152,7 +152,16 @@ class _WordInspectorBody extends StatelessWidget {
                         accent: accent,
                         green: green,
                       ),
-                      if (flag?.explanationAr != null &&
+                      if (flag?.expectedCueAr != null || flag?.heardCueAr != null) ...[
+                        const SizedBox(height: 8),
+                        _HeardVsExpectedBox(
+                          p: p,
+                          expectedAr: flag!.expectedCueAr ?? displayWord,
+                          heardAr: flag!.heardCueAr ?? flag!.explanationAr ?? '—',
+                          green: green,
+                          accent: accent,
+                        ),
+                      ] else if (flag?.explanationAr != null &&
                           flag!.explanationAr!.trim().isNotEmpty) ...[
                         const SizedBox(height: 8),
                         Text(
@@ -165,13 +174,22 @@ class _WordInspectorBody extends StatelessWidget {
                       const SizedBox(height: 8),
                       Divider(height: 1, color: accent.withValues(alpha: 0.28)),
                       const SizedBox(height: 8),
-                      Text(
-                        (flag!.explanationAr != null && flag!.explanationAr!.trim().isNotEmpty)
-                            ? flag!.explanationAr!
-                            : 'ملاحظة في ${flag!.shortTagAr} — استمع لتسجيلك ثم للقارئ لمقارنة النطق.',
-                        textAlign: TextAlign.center,
-                        style: AtlasTypography.caption(p.textSecondary),
-                      ),
+                      if (flag!.expectedCueAr != null || flag!.heardCueAr != null)
+                        _HeardVsExpectedBox(
+                          p: p,
+                          expectedAr: flag!.expectedCueAr ?? displayWord,
+                          heardAr: flag!.heardCueAr ?? flag!.explanationAr ?? '—',
+                          green: green,
+                          accent: accent,
+                        )
+                      else
+                        Text(
+                          (flag!.explanationAr != null && flag!.explanationAr!.trim().isNotEmpty)
+                              ? flag!.explanationAr!
+                              : 'ملاحظة في ${flag!.shortTagAr} — استمع لتسجيلك ثم للقارئ لمقارنة النطق.',
+                          textAlign: TextAlign.center,
+                          style: AtlasTypography.caption(p.textSecondary),
+                        ),
                     ] else if (res != null && res.heardArabic.isNotEmpty) ...[
                       const SizedBox(height: 6),
                       Text(
@@ -232,7 +250,18 @@ class _WordInspectorBody extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (flag?.explanationAr != null && flag!.explanationAr!.trim().isNotEmpty) ...[
+                    if (flag?.expectedCueAr != null || flag?.heardCueAr != null) ...[
+                      _HeardVsExpectedBox(
+                        p: p,
+                        expectedAr: flag!.expectedCueAr ?? 'الآية ${formatNum(verse.verseNumber)}',
+                        heardAr: flag!.heardCueAr ?? flag!.explanationAr ?? '—',
+                        green: green,
+                        accent: accent,
+                      ),
+                      const SizedBox(height: 10),
+                      Divider(height: 1, color: accent.withValues(alpha: 0.28)),
+                      const SizedBox(height: 10),
+                    ] else if (flag?.explanationAr != null && flag!.explanationAr!.trim().isNotEmpty) ...[
                       Text(
                         flag!.explanationAr!,
                         textAlign: TextAlign.center,
@@ -387,6 +416,79 @@ class _WordInspectorBody extends StatelessWidget {
 }
 
 /// Visual 3-segment Madd Harakat Meter (`٢ | ٤ | ٦`).
+class _HeardVsExpectedBox extends StatelessWidget {
+  const _HeardVsExpectedBox({
+    required this.p,
+    required this.expectedAr,
+    required this.heardAr,
+    required this.green,
+    required this.accent,
+  });
+
+  final AtlasPalette p;
+  final String expectedAr;
+  final String heardAr;
+  final Color green;
+  final Color accent;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: p.bgSurface.withValues(alpha: p.isDark ? 0.55 : 0.90),
+        borderRadius: AtlasRadii.smBorder,
+        border: Border.all(color: accent.withValues(alpha: 0.25)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text(
+                'المطلوب:',
+                style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w800, color: green),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  expectedAr,
+                  style: TextStyle(
+                    fontSize: 12.0,
+                    fontWeight: FontWeight.w700,
+                    color: p.textPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'ما التقطه الميكروفون:',
+                style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w800, color: accent),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  heardAr,
+                  style: TextStyle(
+                    fontSize: 12.0,
+                    fontWeight: FontWeight.w700,
+                    color: p.textSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _MaddHarakatGauge extends StatelessWidget {
   const _MaddHarakatGauge({
     required this.p,

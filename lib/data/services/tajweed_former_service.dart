@@ -805,8 +805,8 @@ class TajweedFormerService {
           mf.wordIndex,
       };
       var totalChecked = 0;
-      const maxTotalVariants = 16;
-      const maxPerWordVariants = 4;
+      const maxTotalVariants = 24;
+      const maxPerWordVariants = 8;
 
       // Paired internal breath check: if BOTH k and k+1 around a detected
       // breath pause are flagged, test (waqf on k, ibtida on k+1) together.
@@ -1312,11 +1312,11 @@ class PcmTakeBuffer {
 /// Tasmee'a so poor microphone placement or background noise is clearly flagged.
 enum AudioHealthStatus { good, tooFar, noisy, clipping }
 
-/// Stateful 1st-order DC/rumble high-pass filter (`alpha = 0.9695`, `fc ≈ 80 Hz`
-/// at `16 kHz`). Strips DC bias and 50/60 Hz AC/fan hum while keeping Arabic
-/// speech formants flat (`> 95%` passband gain at `500 Hz`).
+/// Stateful 1st-order DC/sub-bass blocker (`alpha = 0.9883`, `fc ≈ 30 Hz`
+/// at `16 kHz`). Strips DC bias and ultra-low rumble while preserving `120 Hz`
+/// bilabial nasal `م`/`ن` murmur (`> 97%` passband gain) and speech formants.
 class PcmHighPassFilter {
-  PcmHighPassFilter({this.alpha = 0.9695});
+  PcmHighPassFilter({this.alpha = 0.9883});
 
   final double alpha;
   double _prevX = 0.0;
@@ -1438,9 +1438,9 @@ class AudioEnvironmentMonitor {
   double get lastForeignRatio => _lastForeignRatio;
 
   /// Dynamic onset gate threshold lifting automatically in noisy rooms while
-  /// staying sensitive (`0.032`) in quiet rooms.
+  /// staying sensitive (`0.024`) to soft word-initial nasals (`مَن`/`مِن`) in quiet rooms.
   double get adaptiveOnsetThreshold =>
-      math.max(0.032, _noiseFloorLevel * 1.9).clamp(0.032, 0.16);
+      math.max(0.024, _noiseFloorLevel * 1.65).clamp(0.024, 0.11);
 
   String? get noticeAr => switch (_status) {
         AudioHealthStatus.good => null,
@@ -1569,7 +1569,7 @@ class AudioEnvironmentMonitor {
   }
 
   void _reconcileStatus() {
-    if (_clippingMs >= 600) {
+    if (_clippingMs >= 320) {
       _status = AudioHealthStatus.clipping;
     } else if (_noisyMs >= 1400) {
       _status = AudioHealthStatus.noisy;
@@ -1592,9 +1592,9 @@ class AudioEnvironmentMonitor {
 class PreRollSpeechGate {
   PreRollSpeechGate({
     this.sampleRate = TajweedFormerService.pcmSampleRate,
-    this.preRollMs = 400,
-    this.speechLevelThreshold = 0.032,
-    this.sustainMs = 40,
+    this.preRollMs = 560,
+    this.speechLevelThreshold = 0.024,
+    this.sustainMs = 32,
   });
 
   final int sampleRate;

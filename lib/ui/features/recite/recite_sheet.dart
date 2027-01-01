@@ -688,8 +688,10 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
             (_ctrl.isListening || _ctrl.isEvaluating) &&
             !(_ctrl.activeVerse != null &&
                 _ctrl.resultFor(_ctrl.activeVerse!.verseNumber)?.isActiveNote == true &&
-                _ctrl.resultFor(_ctrl.activeVerse!.verseNumber)!.flags.first.labelAr ==
-                    'لم يتضح صوت التلاوة'))
+                (_ctrl.resultFor(_ctrl.activeVerse!.verseNumber)!.flags.first.labelAr ==
+                        'لم يتضح صوت التلاوة' ||
+                    _ctrl.resultFor(_ctrl.activeVerse!.verseNumber)!.flags.first.labelAr ==
+                        'الصوت مرتفع جدًا عند الميكروفون')))
           _buildAudioHealthBanner(),
         if (!_ctrl.showResults &&
             _ctrl.isReciteAnywhereWaiting &&
@@ -1541,7 +1543,90 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                     Icon(Icons.chevron_left_rounded, size: 18, color: accent.withValues(alpha: 0.8)),
                   ],
                 ),
-                if (primaryFlag.explanationAr != null &&
+                if (primaryFlag.expectedCueAr != null || primaryFlag.heardCueAr != null) ...[
+                  const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: p.bgSurface.withValues(alpha: p.isDark ? 0.55 : 0.88),
+                      borderRadius: AtlasRadii.smBorder,
+                      border: Border.all(color: accent.withValues(alpha: 0.25)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Text(
+                              'المطلوب:',
+                              style: TextStyle(
+                                fontSize: 10.6,
+                                fontWeight: FontWeight.w800,
+                                color: green,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            if (quranWord != null) ...[
+                              Text(
+                                quranWord,
+                                textDirection: TextDirection.rtl,
+                                style: TextStyle(
+                                  fontFamily: _ctrl.effectiveRiwaya.fontFamily,
+                                  fontSize: 15.0,
+                                  height: 1.35,
+                                  color: p.textPrimary,
+                                ),
+                              ),
+                              if (primaryFlag.expectedCueAr != null)
+                                Text(' • ', style: TextStyle(fontSize: 10.6, color: p.textMuted)),
+                            ],
+                            if (primaryFlag.expectedCueAr != null)
+                              Expanded(
+                                child: Text(
+                                  primaryFlag.expectedCueAr!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.2,
+                                    fontWeight: FontWeight.w700,
+                                    color: p.textPrimary,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'ما التقطه الميكروفون:',
+                              style: TextStyle(
+                                fontSize: 10.6,
+                                fontWeight: FontWeight.w800,
+                                color: accent,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                primaryFlag.heardCueAr ?? primaryFlag.explanationAr ?? '',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.2,
+                                  fontWeight: FontWeight.w700,
+                                  color: p.textSecondary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ] else if (primaryFlag.explanationAr != null &&
                     primaryFlag.explanationAr!.trim().isNotEmpty) ...[
                   const SizedBox(height: 5),
                   Padding(

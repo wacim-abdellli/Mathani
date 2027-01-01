@@ -1554,4 +1554,80 @@ void main() {
       ctrl.dispose();
     });
   });
+
+  group('Commit 3 — Nasal onset preservation (مَن/مِن), clipping & heard-vs-expected cues', () {
+    test('PcmHighPassFilter (fc≈30Hz) preserves 120Hz nasal murmur at >95% gain and strips DC', () {
+      final hp = PcmHighPassFilter();
+      final nasal = Int16List(3200); // 200 ms at 16 kHz
+      for (var i = 0; i < nasal.length; i++) {
+        nasal[i] = (10000.0 * math.sin(2.0 * math.pi * 120.0 * i / 16000.0)).round();
+      }
+      final out = hp.process(nasal);
+      var maxAmp = 0;
+      for (var i = 800; i < out.length; i++) {
+        if (out[i].abs() > maxAmp) maxAmp = out[i].abs();
+      }
+      expect(maxAmp, greaterThan(9500), reason: '120 Hz bilabial nasal م murmur must stay >95%');
+    });
+
+    test('PreRollSpeechGate defaults preserve 560ms onset pre-roll on soft nasals', () {
+      final gate = PreRollSpeechGate();
+      expect(gate.preRollMs, 560);
+      expect(gate.speechLevelThreshold, 0.024);
+      final softChunk = Int16List.fromList(List<int>.filled(640, 1400)); // ~0.043 RMS -> >0.024
+      final flushed = gate.ingest(softChunk, levelOverride: 0.028);
+      expect(gate.isOpen, isTrue);
+      expect(flushed, isNotEmpty);
+    });
+
+    test('AudioEnvironmentMonitor flags clipping within 320ms of sustained loud peaks', () {
+      final mon = AudioEnvironmentMonitor();
+      final loud = Int16List.fromList(List<int>.filled(2560, 32600)); // 160 ms clipped
+      mon.ingestPcm(loud, isSpeech: true);
+      expect(mon.status, AudioHealthStatus.good);
+      mon.ingestPcm(loud, isSpeech: true); // 320 ms cumulative
+      expect(mon.status, AudioHealthStatus.clipping);
+    });
+
+    test('describeCalibratedComparisonAr produces clear expected vs heard pairs with zero ASCII leaks', () {
+      final meemToHamza = describeCalibratedComparisonAr(
+        siteClass: 'cons_sub',
+        window: [25, 31],
+        alternative: [2, 31],
+      );
+      expect(meemToHamza.expectedCueAr, contains('الميم'));
+      expect(meemToHamza.heardCueAr, contains('الهمزة'));
+
+      final vowelSub = describeCalibratedComparisonAr(
+        siteClass: 'vowel_sub',
+        window: [26, 31],
+        alternative: [26, 33],
+      );
+      expect(vowelSub.expectedCueAr, contains('فتحة'));
+      expect(vowelSub.expectedCueAr, contains('النون'));
+      expect(vowelSub.heardCueAr, contains('ضمة'));
+
+      final madd = describeCalibratedComparisonAr(
+        siteClass: 'madd',
+        measuredCount: 2,
+        allowedCounts: [4, 5],
+      );
+      expect(madd.expectedCueAr, contains('4 أو 5'));
+      expect(madd.heardCueAr, contains('2'));
+
+      for (final pair in [
+        meemToHamza,
+        vowelSub,
+        madd,
+        describeCalibratedComparisonAr(siteClass: 'word_sub'),
+        describeCalibratedComparisonAr(siteClass: 'word_del'),
+        describeCalibratedComparisonAr(siteClass: 'wrong_ayah'),
+      ]) {
+        expect(pair.expectedCueAr, isNotNull);
+        expect(pair.heardCueAr, isNotNull);
+        expect(RegExp(r'[A-Za-z]').hasMatch(pair.expectedCueAr!), isFalse);
+        expect(RegExp(r'[A-Za-z]').hasMatch(pair.heardCueAr!), isFalse);
+      }
+    });
+  });
 }
