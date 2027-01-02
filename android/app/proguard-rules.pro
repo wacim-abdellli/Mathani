@@ -34,3 +34,11 @@
     @androidx.annotation.Keep <fields>;
 }
 -keep @androidx.annotation.Keep class * { *; }
+
+# Audio recording, playback & SQLite plugins
+-keep class com.llfbandit.record.** { *; }
+-keep class xyz.luan.audioplayers.** { *; }
+-keep class com.tekartik.sqflite.** { *; }
+-dontwarn com.llfbandit.record.**
+-dontwarn xyz.luan.audioplayers.**
+-dontwarn com.tekartik.sqflite.**
