@@ -61,9 +61,9 @@ class ReciteController extends ChangeNotifier {
       _selectedBranchIdx = null;
     }
     _effectiveRiwaya = vm.riwaya;
-    _canvasStyle = vm.reciteCanvasStyleName == ReciteCanvasStyle.singleFocus.name
-        ? ReciteCanvasStyle.singleFocus
-        : ReciteCanvasStyle.mushafFlow;
+    _canvasStyle = vm.reciteCanvasStyleName == ReciteCanvasStyle.mushafFlow.name
+        ? ReciteCanvasStyle.mushafFlow
+        : ReciteCanvasStyle.singleFocus;
     _mushafFontScale = vm.reciteFontScale.clamp(0.85, 1.35);
     _longAyahCheckpoints = vm.reciteLongAyahCheckpoints;
     _autoDetectAyah = vm.reciteAutoDetectAyah;
@@ -153,7 +153,7 @@ class ReciteController extends ChangeNotifier {
   bool _autoDetectBusy = false;
   bool _locatorFailed = false;
   List<AyahLocateCandidate> _detectCandidates = const [];
-  ReciteCanvasStyle _canvasStyle = ReciteCanvasStyle.mushafFlow;
+  ReciteCanvasStyle _canvasStyle = ReciteCanvasStyle.singleFocus;
   double _mushafFontScale = 1.0;
   bool _isHoldingPeek = false;
   String? _diagJson;

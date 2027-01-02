@@ -182,39 +182,55 @@ class _ReciteMushafStageState extends State<ReciteMushafStage> {
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
             child: RepaintBoundary(
               child: Container(
-                padding: const EdgeInsets.fromLTRB(14, 16, 14, 24),
+                padding: const EdgeInsets.all(4),
                 decoration: BoxDecoration(
                   color: pageBg,
-                  borderRadius: BorderRadius.circular(AtlasRadii.lg),
-                  border: Border.all(color: pageBorder, width: 1.15),
+                  borderRadius: BorderRadius.circular(AtlasRadii.xl),
+                  border: Border.all(color: pageBorder, width: 1.25),
                   boxShadow: p.isDark
-                      ? null
+                      ? [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.32),
+                            blurRadius: 16,
+                            offset: const Offset(0, 6),
+                          ),
+                        ]
                       : [
                           BoxShadow(
-                            color: const Color(0xFF4A311E).withValues(alpha: 0.05),
-                            blurRadius: 12,
-                            offset: const Offset(0, 3),
+                            color: const Color(0xFF4A311E).withValues(alpha: 0.065),
+                            blurRadius: 18,
+                            offset: const Offset(0, 5),
                           ),
                         ],
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (showSurahHeader) _buildSurahBanner(showBasmalah: showBasmalah),
-                    // Flowing Mushaf verses — each ayah flows inline-wrapped with full
-                    // KFGQPC ligature fidelity and pixel-exact tap/hold targets.
-                    for (var i = 0; i < verses.length; i++)
-                      _buildAyahBand(
-                        verse: verses[i],
-                        index: i,
-                        activeIdx: safeIdx,
-                        green: green,
-                        red: red,
-                        hasPastMistake: mistakeSet.contains(verses[i].verseNumber),
-                      ),
-                    // Bottom breathing cushion so the last ayah can scroll to center.
-                    const SizedBox(height: 110),
-                  ],
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(16, 18, 16, 26),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(AtlasRadii.lg),
+                    border: Border.all(
+                      color: p.brandAccent.withValues(alpha: p.isDark ? 0.14 : 0.16),
+                      width: 0.8,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      if (showSurahHeader) _buildSurahBanner(showBasmalah: showBasmalah),
+                      // Flowing centered Mushaf verses — each ayah flows inline-wrapped
+                      // with full KFGQPC ligature fidelity and balanced symmetry.
+                      for (var i = 0; i < verses.length; i++)
+                        _buildAyahBand(
+                          verse: verses[i],
+                          index: i,
+                          activeIdx: safeIdx,
+                          green: green,
+                          red: red,
+                          hasPastMistake: mistakeSet.contains(verses[i].verseNumber),
+                        ),
+                      // Bottom breathing cushion so the last ayah can scroll to center.
+                      const SizedBox(height: 110),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -249,8 +265,24 @@ class _ReciteMushafStageState extends State<ReciteMushafStage> {
               ),
             ),
           ],
-          const SizedBox(height: 6),
-          Divider(color: p.brandAccent.withValues(alpha: 0.28), height: 1),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(child: Divider(color: p.brandAccent.withValues(alpha: 0.25), height: 1)),
+              Container(
+                width: 6,
+                height: 6,
+                margin: const EdgeInsets.symmetric(horizontal: 10),
+                transform: Matrix4.rotationZ(0.785398),
+                transformAlignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: p.brandAccent.withValues(alpha: 0.65),
+                  borderRadius: BorderRadius.circular(1),
+                ),
+              ),
+              Expanded(child: Divider(color: p.brandAccent.withValues(alpha: 0.25), height: 1)),
+            ],
+          ),
         ],
       ),
     );
@@ -300,24 +332,35 @@ class _ReciteMushafStageState extends State<ReciteMushafStage> {
       key: _keyFor(verse.verseNumber),
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
-      margin: const EdgeInsets.symmetric(vertical: 2),
-      padding: EdgeInsets.symmetric(horizontal: isActive ? 8 : 4, vertical: isActive ? 8 : 4),
+      width: double.infinity,
+      margin: EdgeInsets.symmetric(vertical: isActive ? 6 : 3),
+      padding: EdgeInsets.symmetric(horizontal: isActive ? 12 : 6, vertical: isActive ? 11 : 5),
       decoration: BoxDecoration(
         color: bandBg,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(14),
         border: isActive
             ? Border.all(
-                color: accent.withValues(alpha: isNoted ? 0.55 : 0.35),
-                width: isNoted ? 1.3 : 1.0,
+                color: accent.withValues(alpha: isNoted ? 0.58 : 0.38),
+                width: isNoted ? 1.35 : 1.05,
               )
+            : null,
+        boxShadow: (isActive && !p.isDark)
+            ? [
+                BoxShadow(
+                  color: accent.withValues(alpha: 0.08),
+                  blurRadius: 10,
+                  offset: const Offset(0, 2),
+                ),
+              ]
             : null,
       ),
       child: Wrap(
         textDirection: TextDirection.rtl,
-        alignment: WrapAlignment.start,
+        alignment: WrapAlignment.center,
+        runAlignment: WrapAlignment.center,
         crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 4,
-        runSpacing: 6,
+        spacing: 5,
+        runSpacing: 7,
         children: [
           for (var wIdx = 0; wIdx < words.length; wIdx++) ...[
             _buildInlineWord(

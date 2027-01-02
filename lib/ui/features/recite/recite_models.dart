@@ -82,12 +82,12 @@ enum ReciteHidePolicy {
 
 /// Visual layout style for the Tasmee'a canvas.
 enum ReciteCanvasStyle {
-  /// Default (Tarteel-inspired): continuous flowing Mushaf page with full
-  /// previous ayahs visible above and upcoming ayahs flowing below.
-  mushafFlow('مصحف متصل'),
+  /// Default: calm, focused single-ayah stage.
+  singleFocus('تركيز آية'),
 
-  /// Focused single-ayah stage.
-  singleFocus('تركيز آية');
+  /// Continuous centered flowing Mushaf page with full previous ayahs visible
+  /// above and upcoming ayahs flowing below.
+  mushafFlow('مصحف متصل');
 
   const ReciteCanvasStyle(this.labelAr);
   final String labelAr;

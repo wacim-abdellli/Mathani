@@ -141,7 +141,7 @@ class AppViewModel extends ChangeNotifier {
   final Set<int> favoriteReciters = {};
   final Map<String, int> reciteResumeVerses = {};
   final List<ReciteMistakeRecord> reciteMistakeBank = [];
-  String reciteCanvasStyleName = 'mushafFlow';
+  String reciteCanvasStyleName = 'singleFocus';
   double reciteFontScale = 1.0;
   bool reciteLongAyahCheckpoints = true;
   bool reciteAutoDetectAyah = true;

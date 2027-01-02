@@ -1458,6 +1458,7 @@ void main() {
       ];
 
       final ctrlDefault = ReciteController(vm: vm, specOverride: spec, versesOverride: verses);
+      expect(ctrlDefault.canvasStyle, ReciteCanvasStyle.singleFocus);
       expect(ctrlDefault.scopeKind, ReciteScopeKind.fullSurah);
       expect(ctrlDefault.selectedBranchIdx, isNull);
       expect(ctrlDefault.activeVerses.length, 20);
@@ -1534,6 +1535,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      final wraps = tester.widgetList<Wrap>(find.byType(Wrap));
+      expect(wraps, isNotEmpty);
+      expect(wraps.first.alignment, WrapAlignment.center);
 
       ctrl.selectAyahIndex(10);
       await tester.pumpAndSettle();

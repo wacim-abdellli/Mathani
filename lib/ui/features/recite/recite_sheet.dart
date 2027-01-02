@@ -1950,7 +1950,7 @@ class _ReciteSheetBodyState extends State<_ReciteSheetBody> with WidgetsBindingO
                       Expanded(
                         child: Padding(
                           padding: EdgeInsets.only(
-                            left: s == ReciteCanvasStyle.singleFocus ? 0 : 6,
+                            left: s == ReciteCanvasStyle.values.last ? 0 : 6,
                           ),
                           child: _optionButton(
                             s.labelAr,
