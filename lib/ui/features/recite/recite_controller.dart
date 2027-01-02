@@ -68,6 +68,17 @@ class ReciteController extends ChangeNotifier {
     _longAyahCheckpoints = vm.reciteLongAyahCheckpoints;
     _autoDetectAyah = vm.reciteAutoDetectAyah;
     _hapticOnMistake = vm.reciteHapticOnMistake;
+    _hidePolicy = ReciteHidePolicy.values.firstWhere(
+      (e) => e.name == vm.reciteHidePolicyName,
+      orElse: () => ReciteHidePolicy.revealSettled,
+    );
+    _tajweedPreset = vm.reciteTajweedPreset == 'balanced' ? 'balanced' : 'strict';
+    _rhythm = ReciteRhythm.values.firstWhere(
+      (e) => e.name == vm.reciteRhythmName,
+      orElse: () => ReciteRhythm.fast,
+    );
+    _handsFreeOnMistake = vm.reciteHandsFreeOnMistake;
+    _showTajweedGuide = vm.reciteShowTajweedGuide;
   }
 
   final bool startInReciteAnywhere;
@@ -690,12 +701,14 @@ class ReciteController extends ChangeNotifier {
   void setRhythm(ReciteRhythm next) {
     if (_rhythm == next) return;
     _rhythm = next;
+    vm.saveRecitePreferences(rhythmName: next.name);
     _safeNotify();
   }
 
   void setHidePolicy(ReciteHidePolicy next) {
     if (_hidePolicy == next) return;
     _hidePolicy = next;
+    vm.saveRecitePreferences(hidePolicyName: next.name);
     _safeNotify();
   }
 
@@ -703,6 +716,7 @@ class ReciteController extends ChangeNotifier {
     final normalized = (preset == 'balanced') ? 'balanced' : 'strict';
     if (_tajweedPreset == normalized) return;
     _tajweedPreset = normalized;
+    vm.saveRecitePreferences(tajweedPreset: normalized);
     _safeNotify();
   }
 
@@ -713,6 +727,7 @@ class ReciteController extends ChangeNotifier {
 
   void setHandsFreeOnMistake(bool enabled) {
     _handsFreeOnMistake = enabled;
+    vm.saveRecitePreferences(handsFreeOnMistake: enabled);
     _safeNotify();
   }
 
@@ -729,6 +744,7 @@ class ReciteController extends ChangeNotifier {
 
   void setShowTajweedGuide(bool enabled) {
     _showTajweedGuide = enabled;
+    vm.saveRecitePreferences(showTajweedGuide: enabled);
     if (enabled) unawaited(_loadTajweedGuideForActive());
     _safeNotify();
   }

@@ -146,6 +146,11 @@ class AppViewModel extends ChangeNotifier {
   bool reciteLongAyahCheckpoints = true;
   bool reciteAutoDetectAyah = true;
   bool reciteHapticOnMistake = true;
+  String reciteHidePolicyName = 'revealSettled';
+  String reciteTajweedPreset = 'strict';
+  String reciteRhythmName = 'fast';
+  bool reciteHandsFreeOnMistake = true;
+  bool reciteShowTajweedGuide = false;
   List<CanonicalVerse>? _cachedAllHafsVerses;
   List<({int surah, int ayah, String text})>? _cachedHafsLocatorRecords;
   DailyPlanConfig dailyPlanConfig = const DailyPlanConfig();
@@ -401,6 +406,21 @@ class AppViewModel extends ChangeNotifier {
       }
       if (savedSettings.containsKey('recite_haptic_on_mistake')) {
         reciteHapticOnMistake = savedSettings['recite_haptic_on_mistake'] == 'true';
+      }
+      if (savedSettings.containsKey('recite_hide_policy')) {
+        reciteHidePolicyName = savedSettings['recite_hide_policy']!;
+      }
+      if (savedSettings.containsKey('recite_tajweed_preset')) {
+        reciteTajweedPreset = savedSettings['recite_tajweed_preset'] == 'balanced' ? 'balanced' : 'strict';
+      }
+      if (savedSettings.containsKey('recite_rhythm')) {
+        reciteRhythmName = savedSettings['recite_rhythm']!;
+      }
+      if (savedSettings.containsKey('recite_hands_free_on_mistake')) {
+        reciteHandsFreeOnMistake = savedSettings['recite_hands_free_on_mistake'] == 'true';
+      }
+      if (savedSettings.containsKey('recite_show_tajweed_guide')) {
+        reciteShowTajweedGuide = savedSettings['recite_show_tajweed_guide'] == 'true';
       }
       reciteMistakeBank.clear();
       final rawBank = savedSettings['recite_mistake_bank_v1'];
@@ -2043,6 +2063,11 @@ class AppViewModel extends ChangeNotifier {
     bool? longAyahCheckpoints,
     bool? autoDetectAyah,
     bool? hapticOnMistake,
+    String? hidePolicyName,
+    String? tajweedPreset,
+    String? rhythmName,
+    bool? handsFreeOnMistake,
+    bool? showTajweedGuide,
   }) {
     if (canvasStyleName != null) {
       reciteCanvasStyleName = canvasStyleName;
@@ -2063,6 +2088,27 @@ class AppViewModel extends ChangeNotifier {
     if (hapticOnMistake != null) {
       reciteHapticOnMistake = hapticOnMistake;
       _persistSetting('recite_haptic_on_mistake', hapticOnMistake.toString());
+    }
+    if (hidePolicyName != null) {
+      reciteHidePolicyName = hidePolicyName;
+      _persistSetting('recite_hide_policy', hidePolicyName);
+    }
+    if (tajweedPreset != null) {
+      final normalized = tajweedPreset == 'balanced' ? 'balanced' : 'strict';
+      reciteTajweedPreset = normalized;
+      _persistSetting('recite_tajweed_preset', normalized);
+    }
+    if (rhythmName != null) {
+      reciteRhythmName = rhythmName;
+      _persistSetting('recite_rhythm', rhythmName);
+    }
+    if (handsFreeOnMistake != null) {
+      reciteHandsFreeOnMistake = handsFreeOnMistake;
+      _persistSetting('recite_hands_free_on_mistake', handsFreeOnMistake.toString());
+    }
+    if (showTajweedGuide != null) {
+      reciteShowTajweedGuide = showTajweedGuide;
+      _persistSetting('recite_show_tajweed_guide', showTajweedGuide.toString());
     }
   }
 

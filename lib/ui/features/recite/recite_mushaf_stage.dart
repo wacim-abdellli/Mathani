@@ -417,8 +417,22 @@ class _ReciteMushafStageState extends State<ReciteMushafStage> {
       ),
     );
 
+    final guideItems = (isActive && ctrl.showTajweedGuide && !ctrl.isSelfReciteMode)
+        ? ctrl.tajweedGuideFor(verse.verseNumber)
+        : const <TajweedRuleGuideItem>[];
+    final bandWithGuide = guideItems.isEmpty
+        ? content
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              content,
+              _buildActiveTajweedGuide(guideItems),
+            ],
+          );
+
     final hasLongPress = widget.onLongPressAyah != null;
-    if (!canTapAyah && !hasLongPress) return content;
+    if (!canTapAyah && !hasLongPress) return bandWithGuide;
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onTap: canTapAyah
@@ -431,7 +445,44 @@ class _ReciteMushafStageState extends State<ReciteMushafStage> {
             }
           : null,
       onLongPress: hasLongPress ? () => widget.onLongPressAyah!(verse, index) : null,
-      child: content,
+      child: bandWithGuide,
+    );
+  }
+
+  Widget _buildActiveTajweedGuide(List<TajweedRuleGuideItem> guideItems) {
+    final indigo = TajweedColors.maddIndigo(p);
+    final amber = TajweedColors.experimentalAmber(p);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: p.bgElevated.withValues(alpha: p.isDark ? 0.45 : 0.65),
+        borderRadius: AtlasRadii.mdBorder,
+      ),
+      child: Wrap(
+        alignment: WrapAlignment.center,
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (final g in guideItems)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: (g.kind == 'madd' ? indigo : (g.kind == 'qalqalah' ? amber : p.brandAccent))
+                    .withValues(alpha: 0.12),
+                borderRadius: AtlasRadii.pillBorder,
+              ),
+              child: Text(
+                '${g.labelAr} (${formatNum(g.count)})',
+                style: TextStyle(
+                  fontSize: 10.2,
+                  fontWeight: FontWeight.w700,
+                  color: g.kind == 'madd' ? indigo : (g.kind == 'qalqalah' ? amber : p.textSecondary),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 

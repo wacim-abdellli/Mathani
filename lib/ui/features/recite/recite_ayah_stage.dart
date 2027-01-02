@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../../../domain/models/quran_models.dart';
 import '../../../domain/use_cases/fsrs_and_recall.dart';
-import '../../../domain/use_cases/tajweed_phoneme_formatter.dart';
 import '../../core/design_system/atlas_tokens.dart';
 import '../../core/theme.dart';
 import '../../core/widgets/ayah_rosette.dart';
@@ -239,7 +238,7 @@ class ReciteAyahStage extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontFamily: ctrl.effectiveRiwaya.fontFamily,
-                      fontSize: 15.5,
+                      fontSize: 15.5 * ctrl.mushafFontScale.clamp(0.9, 1.15),
                       height: 1.45,
                       color: p.textMuted.withValues(alpha: 0.85),
                     ),
@@ -266,7 +265,9 @@ class ReciteAyahStage extends StatelessWidget {
     final hintWords = ctrl.hintWordCountFor(verse.verseNumber);
     final showCue = ctrl.isCueShownFor(verse.verseNumber);
     final cueText = showCue ? ctrl.activeThematicCue() : null;
-    final isLongAyah = words.length >= 16;
+    final checkpointWords = ctrl.longAyahCheckpoints
+        ? ctrl.clauseCheckpointDisplayWordsFor(verse)
+        : const <int>{};
     final amber = TajweedColors.experimentalAmber(p);
     final indigo = TajweedColors.maddIndigo(p);
 
@@ -424,17 +425,18 @@ class ReciteAyahStage extends StatelessWidget {
                   isPeekedFlag: peekedFlags.contains(wIdx),
                   green: green,
                 ),
-                if (isLongAyah &&
-                    wIdx < words.length - 1 &&
-                    TajweedPhonemeFormatter.endsWithPauseMark(words[wIdx]))
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 16),
-                    child: Container(
-                      width: 4,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: p.brandAccent.withValues(alpha: 0.50),
+                if (checkpointWords.contains(wIdx))
+                  Tooltip(
+                    message: 'وقفة تنفّس — يتم التحقّق تلقائيًا هنا',
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 16),
+                      child: Container(
+                        width: 5,
+                        height: 5,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: p.brandAccent.withValues(alpha: 0.65),
+                        ),
                       ),
                     ),
                   ),
@@ -463,10 +465,28 @@ class ReciteAyahStage extends StatelessWidget {
     if (res == null || !res.isActiveNote) return const SizedBox.shrink();
 
     final primaryFlag = res.flags.first;
+    final words = ctrl.displayWordsFor(verse);
+    final quranWord = (!primaryFlag.isWholeAyah &&
+            primaryFlag.displayWordIndex >= 0 &&
+            primaryFlag.displayWordIndex < words.length)
+        ? words[primaryFlag.displayWordIndex]
+        : null;
     final accent = TajweedColors.forFlag(p, primaryFlag);
     final hasWav = ctrl.wavFor(verse.verseNumber) != null;
-    final isPlayingOwn = ctrl.replayingOwnVoice && ctrl.replayingVerse == verse.verseNumber;
+    final isPlayingOwn = ctrl.replayingOwnVoice &&
+        !ctrl.isReplayingWordClip &&
+        ctrl.replayingVerse == verse.verseNumber;
+    final isPlayingWordClip = ctrl.replayingOwnVoice &&
+        ctrl.isReplayingWordClip &&
+        ctrl.replayingVerse == verse.verseNumber;
     final qariPlaying = ctrl.isQariPlayingVerse(verse.verseNumber);
+    final canPlayWordSlice = !primaryFlag.isWholeAyah &&
+        primaryFlag.wordStartMs != null &&
+        primaryFlag.wordEndMs != null &&
+        hasWav;
+    final canRevealAyah = primaryFlag.isWholeAyah &&
+        ctrl.hidePolicy != ReciteHidePolicy.visible &&
+        ctrl.hintWordCountFor(verse.verseNumber) < words.length;
 
     return Container(
       margin: const EdgeInsets.only(top: 12),
@@ -496,6 +516,110 @@ class ReciteAyahStage extends StatelessWidget {
               ],
             ),
           ),
+          if (primaryFlag.expectedCueAr != null || primaryFlag.heardCueAr != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: p.bgSurface.withValues(alpha: p.isDark ? 0.55 : 0.90),
+                borderRadius: AtlasRadii.smBorder,
+                border: Border.all(color: accent.withValues(alpha: 0.25)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'المطلوب:',
+                        style: TextStyle(
+                          fontSize: 11.0,
+                          fontWeight: FontWeight.w800,
+                          color: green,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text.rich(
+                          TextSpan(
+                            children: [
+                              if (quranWord != null)
+                                TextSpan(
+                                  text: quranWord,
+                                  style: TextStyle(
+                                    fontFamily: ctrl.effectiveRiwaya.fontFamily,
+                                    fontSize: 16.0,
+                                    height: 1.35,
+                                    color: p.textPrimary,
+                                  ),
+                                ),
+                              if (quranWord != null && primaryFlag.expectedCueAr != null)
+                                TextSpan(
+                                  text: ' • ',
+                                  style: TextStyle(fontSize: 11.0, color: p.textMuted),
+                                ),
+                              if (primaryFlag.expectedCueAr != null)
+                                TextSpan(
+                                  text: primaryFlag.expectedCueAr!,
+                                  style: TextStyle(
+                                    fontSize: 11.6,
+                                    fontWeight: FontWeight.w700,
+                                    color: p.textPrimary,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          textDirection: TextDirection.rtl,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 3),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'ما التقطه الميكروفون:',
+                        style: TextStyle(
+                          fontSize: 11.0,
+                          fontWeight: FontWeight.w800,
+                          color: accent,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          primaryFlag.heardCueAr ?? primaryFlag.explanationAr ?? '',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.6,
+                            fontWeight: FontWeight.w700,
+                            color: p.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ] else if (primaryFlag.explanationAr != null &&
+              primaryFlag.explanationAr!.trim().isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              primaryFlag.explanationAr!,
+              style: TextStyle(
+                fontSize: 11.8,
+                height: 1.4,
+                fontWeight: FontWeight.w600,
+                color: p.textSecondary,
+              ),
+            ),
+          ],
           // Inline mistake chips (100% canonical Uthmani Quran script)
           if (!primaryFlag.isWholeAyah && res.flags.isNotEmpty) ...[
             const SizedBox(height: 8),
@@ -619,6 +743,26 @@ class ReciteAyahStage extends StatelessWidget {
                 icon: Icon(qariPlaying ? Icons.stop_rounded : Icons.volume_up_rounded, size: 17),
                 label: Text(qariPlaying ? 'إيقاف' : 'القارئ', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
               ),
+              if (canPlayWordSlice)
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    foregroundColor: isPlayingWordClip ? accent : p.brandPrimary,
+                  ),
+                  onPressed: () => ctrl.playOwnWordClip(
+                    verse.verseNumber,
+                    startMs: primaryFlag.wordStartMs!,
+                    endMs: primaryFlag.wordEndMs!,
+                  ),
+                  icon: Icon(
+                    isPlayingWordClip ? Icons.stop_rounded : Icons.graphic_eq_rounded,
+                    size: 17,
+                  ),
+                  label: Text(
+                    isPlayingWordClip ? 'إيقاف' : 'اسمع الكلمة',
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                ),
               if (hasWav)
                 TextButton.icon(
                   style: TextButton.styleFrom(
@@ -635,6 +779,16 @@ class ReciteAyahStage extends StatelessWidget {
                             : 'تسجيلك'),
                     style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
                   ),
+                ),
+              if (canRevealAyah)
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    foregroundColor: p.brandPrimary,
+                  ),
+                  onPressed: () => ctrl.revealEntireAyah(verse.verseNumber),
+                  icon: const Icon(Icons.visibility_rounded, size: 16),
+                  label: const Text('اكشف الآية', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                 ),
               if (ctrl.hasMidAyahResume)
                 TextButton(
@@ -723,18 +877,20 @@ class ReciteAyahStage extends StatelessWidget {
         policy == ReciteHidePolicy.revealSettled &&
             ctrl.isListening &&
             wIdx < ctrl.liveSettledRevealCount;
+    final isHoldPeeked = ctrl.isWordTemporarilyPeeked(verse.verseNumber, wIdx);
     final isCursorWord =
         (ctrl.isListening && wIdx == ctrl.liveCursorDisplayIdx) || isResumeStartWord;
 
     // Never reveal unrecited words after a mistake! Show verified prefix (green),
-    // spoken words (word-by-word), tapped peeks, hints, and the red flagged word.
+    // spoken words (word-by-word), tapped peeks, hold-peek, hints, and the red flagged word.
     final isRevealed = policy == ReciteHidePolicy.visible ||
         isPassedAyah ||
         isVerifiedPrefixWord ||
         isSettledRevealed ||
         isHintRevealed ||
         isPeekedFlag ||
-        isFlaggedWord;
+        isFlaggedWord ||
+        isHoldPeeked;
 
     final hiddenPending = !isRevealed;
 
@@ -763,6 +919,11 @@ class ReciteAyahStage extends StatelessWidget {
       borderColor = flagColor.withValues(alpha: 0.90);
       borderWidth = 1.7;
       deco = TextDecoration.underline;
+    } else if (isHoldPeeked && !isPassedAyah) {
+      fg = p.brandAccent;
+      bg = p.brandAccent.withValues(alpha: p.isDark ? 0.20 : 0.12);
+      borderColor = p.brandAccent.withValues(alpha: 0.45);
+      borderWidth = 1.0;
     } else if (isPassedAyah || isVerifiedPrefixWord) {
       fg = green;
       bg = isVerifiedPrefixWord && !isPassedAyah
@@ -799,7 +960,7 @@ class ReciteAyahStage extends StatelessWidget {
             alignment: Alignment.center,
             children: [
               AnimatedOpacity(
-                opacity: isRevealed ? 1.0 : 0.0,
+                opacity: isRevealed ? (isHoldPeeked ? 0.90 : 1.0) : 0.0,
                 duration: const Duration(milliseconds: 160),
                 curve: Curves.easeOutCubic,
                 child: Text(
@@ -807,7 +968,7 @@ class ReciteAyahStage extends StatelessWidget {
                   textDirection: TextDirection.rtl,
                   style: TextStyle(
                     fontFamily: ctrl.effectiveRiwaya.fontFamily,
-                    fontSize: 25.0,
+                    fontSize: 25.0 * ctrl.mushafFontScale,
                     height: 1.72,
                     color: fg,
                     decoration: deco,

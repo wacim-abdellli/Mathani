@@ -16,6 +16,7 @@ import 'package:ayah_atlas/domain/use_cases/tajweed_phoneme_formatter.dart';
 import 'package:ayah_atlas/ui/core/theme.dart';
 import 'package:ayah_atlas/ui/core/widgets/quran_motif_icon.dart' show AyahCueKind;
 import 'package:ayah_atlas/ui/features/app_shell/view_models/app_view_model.dart';
+import 'package:ayah_atlas/ui/features/recite/recite_ayah_stage.dart';
 import 'package:ayah_atlas/ui/features/recite/recite_controller.dart';
 import 'package:ayah_atlas/ui/features/recite/recite_models.dart';
 import 'package:ayah_atlas/ui/features/recite/recite_mushaf_stage.dart';
@@ -1796,6 +1797,191 @@ void main() {
       expect(ctrl.scopeKind, ReciteScopeKind.fullSurah);
       expect(ctrl.selectedBranchIdx, isNull);
       expect(ctrl.activeVerses.length, 20);
+      ctrl.dispose();
+    });
+  });
+
+  group('Settings persistence & singleFocus parity', () {
+    test('all 10 Tasmee preferences persist across restart and clamp legacy sensitive preset', () async {
+      final storage = InMemoryLocalStorageService();
+      final spec = SurahTreeSpec(
+        surahNumber: 1,
+        nameAr: 'سورة الفاتحة',
+        subtitleAr: '',
+        centralThemeAr: '',
+        hafsCount: 2,
+        warshCount: 2,
+        branches: const [
+          TreeBranch(
+            branchId: 'b1',
+            titleAr: 'مقطع 1',
+            hintAr: '',
+            colorKey: ThematicColorKey.deepGold,
+            headerCue: AyahCueKind.emphasisCheck,
+            hafsRange: (1, 2),
+            warshRange: (1, 2),
+            blocks: [],
+          ),
+        ],
+      );
+      const verses = [
+        CanonicalVerse(
+          verseUid: '1:1',
+          editionId: kHafsEditionId,
+          surahNumber: 1,
+          verseNumber: 1,
+          textUthmani: 'بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ',
+          searchNormalized: 'بسم الله الرحمن الرحيم',
+          sha256VerseHash: 'h1',
+        ),
+        CanonicalVerse(
+          verseUid: '1:2',
+          editionId: kHafsEditionId,
+          surahNumber: 1,
+          verseNumber: 2,
+          textUthmani: 'ٱلْحَمْدُ لِلَّهِ رَبِّ ٱلْعَٰلَمِينَ',
+          searchNormalized: 'الحمد لله رب العالمين',
+          sha256VerseHash: 'h2',
+        ),
+      ];
+
+      final vm1 = AppViewModel(
+        canonicalService: _TestCanonicalService(),
+        audioService: _TestAudioService(),
+        storageService: storage,
+      );
+      await vm1.init();
+      final ctrl1 = ReciteController(vm: vm1, specOverride: spec, versesOverride: verses);
+
+      ctrl1.setCanvasStyle(ReciteCanvasStyle.mushafFlow);
+      ctrl1.setMushafFontScale(1.25);
+      ctrl1.setHidePolicy(ReciteHidePolicy.fullyHidden);
+      ctrl1.setTajweedPreset('balanced');
+      ctrl1.setRhythm(ReciteRhythm.slow);
+      ctrl1.setLongAyahCheckpoints(false);
+      ctrl1.setAutoDetectAyah(false);
+      ctrl1.setHapticOnMistake(false);
+      ctrl1.setHandsFreeOnMistake(false);
+      ctrl1.setShowTajweedGuide(true);
+      await Future<void>.delayed(Duration.zero);
+      ctrl1.dispose();
+
+      // Restart with a fresh AppViewModel + ReciteController reading the same storage.
+      final vm2 = AppViewModel(
+        canonicalService: _TestCanonicalService(),
+        audioService: _TestAudioService(),
+        storageService: storage,
+      );
+      await vm2.init();
+      final ctrl2 = ReciteController(vm: vm2, specOverride: spec, versesOverride: verses);
+      expect(ctrl2.canvasStyle, ReciteCanvasStyle.mushafFlow);
+      expect(ctrl2.mushafFontScale, closeTo(1.25, 0.01));
+      expect(ctrl2.hidePolicy, ReciteHidePolicy.fullyHidden);
+      expect(ctrl2.tajweedPreset, 'balanced');
+      expect(ctrl2.rhythm, ReciteRhythm.slow);
+      expect(ctrl2.longAyahCheckpoints, isFalse);
+      expect(ctrl2.autoDetectAyah, isFalse);
+      expect(ctrl2.hapticOnMistake, isFalse);
+      expect(ctrl2.handsFreeOnMistake, isFalse);
+      expect(ctrl2.showTajweedGuide, isTrue);
+      ctrl2.dispose();
+
+      // Legacy 'sensitive' stored in prefs must clamp safely to 'strict'.
+      await storage.saveSetting('recite_tajweed_preset', 'sensitive');
+      final vm3 = AppViewModel(
+        canonicalService: _TestCanonicalService(),
+        audioService: _TestAudioService(),
+        storageService: storage,
+      );
+      await vm3.init();
+      final ctrl3 = ReciteController(vm: vm3, specOverride: spec, versesOverride: verses);
+      expect(ctrl3.tajweedPreset, 'strict');
+      ctrl3.dispose();
+    });
+
+    testWidgets('ReciteAyahStage scales font with mushafFontScale and reveals hidden words on Hold-to-Peek', (tester) async {
+      final vm = AppViewModel(
+        canonicalService: _TestCanonicalService(),
+        audioService: _TestAudioService(),
+        storageService: InMemoryLocalStorageService(),
+      );
+      final spec = SurahTreeSpec(
+        surahNumber: 112,
+        nameAr: 'سورة الإخلاص',
+        subtitleAr: '',
+        centralThemeAr: '',
+        hafsCount: 1,
+        warshCount: 1,
+        branches: const [
+          TreeBranch(
+            branchId: 'b1',
+            titleAr: 'مقطع 1',
+            hintAr: '',
+            colorKey: ThematicColorKey.deepGold,
+            headerCue: AyahCueKind.emphasisCheck,
+            hafsRange: (1, 1),
+            warshRange: (1, 1),
+            blocks: [],
+          ),
+        ],
+      );
+      const verses = [
+        CanonicalVerse(
+          verseUid: '112:1',
+          editionId: kHafsEditionId,
+          surahNumber: 112,
+          verseNumber: 1,
+          textUthmani: 'قُلْ هُوَ ٱللَّهُ أَحَدٌ',
+          searchNormalized: 'قل هو الله احد',
+          sha256VerseHash: 'h1',
+        ),
+      ];
+      final ctrl = ReciteController(vm: vm, specOverride: spec, versesOverride: verses);
+      ctrl.setHidePolicy(ReciteHidePolicy.fullyHidden);
+      ctrl.setMushafFontScale(1.30);
+      final scrollCtrl = ScrollController();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ListenableBuilder(
+              listenable: ctrl,
+              builder: (_, _) => SizedBox(
+                width: 390,
+                height: 620,
+                child: ReciteAyahStage(
+                  ctrl: ctrl,
+                  palette: AtlasPalette.light,
+                  scrollController: scrollCtrl,
+                  onInspectFlag: (_, _) {},
+                  onInspectAyah: (_) {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Font scale applies directly to word chips (25.0 * 1.30 = 32.5).
+      final wordText = tester.widget<Text>(find.text('قُلْ'));
+      expect(wordText.style?.fontSize, closeTo(32.5, 0.1));
+
+      // Before hold-peek, hidden words have opacity 0.0.
+      final opacitiesBefore = tester.widgetList<AnimatedOpacity>(find.byType(AnimatedOpacity)).toList();
+      expect(opacitiesBefore.any((o) => o.opacity == 0.0), isTrue);
+
+      // Hold-to-Peek temporarily reveals up to 4 upcoming words (opacity 0.90 > 0.5).
+      ctrl.startHoldPeek();
+      await tester.pumpAndSettle();
+      final wordOpacityAfter = tester
+          .widgetList<AnimatedOpacity>(find.ancestor(of: find.text('قُلْ'), matching: find.byType(AnimatedOpacity)))
+          .first;
+      expect(wordOpacityAfter.opacity, greaterThan(0.5));
+
+      ctrl.endHoldPeek();
+      await tester.pumpAndSettle();
+      scrollCtrl.dispose();
       ctrl.dispose();
     });
   });
